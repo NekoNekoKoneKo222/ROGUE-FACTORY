@@ -225,6 +225,8 @@ export interface InternalFighter {
   grounded: boolean;
   groundTimer: number; // coyote
   airJumpsLeft: number;
+  whiteAttackLiftsLeft: number;
+  attackLiftResetLock: number;
   jumpBuffer: number;
   jumpCd: number;
   walkPhase: number;
@@ -1161,6 +1163,8 @@ export class GameEngine {
       grounded: false,
       groundTimer: 0,
       airJumpsLeft: polarity === 'WHITE' ? 1 : 0,
+      whiteAttackLiftsLeft: polarity === 'WHITE' ? 2 : 0,
+      attackLiftResetLock: 0,
       jumpBuffer: 0,
       jumpCd: 0,
       walkPhase: 0,
@@ -1293,6 +1297,8 @@ export class GameEngine {
     }
     f.suctionOn = f.chosenWeapon === 'SUCTION';
     f.airJumpsLeft = f.polarity === 'WHITE' ? 1 : 0;
+    f.whiteAttackLiftsLeft = f.polarity === 'WHITE' ? 2 : 0;
+    f.attackLiftResetLock = 0;
   }
 
   private applyPolarityPhysics(f: InternalFighter): void {
@@ -3121,6 +3127,7 @@ export class GameEngine {
     if (f.leftAttackBuffer > 0) f.leftAttackBuffer = Math.max(0, f.leftAttackBuffer - dt);
     if (f.rightAttackBuffer > 0) f.rightAttackBuffer = Math.max(0, f.rightAttackBuffer - dt);
     if (f.jumpCd > 0) f.jumpCd = Math.max(0, f.jumpCd - dt);
+    if (f.attackLiftResetLock > 0) f.attackLiftResetLock = Math.max(0, f.attackLiftResetLock - dt);
     if (Math.abs(f.squash) > 0.004) f.squash *= 0.82;
     else f.squash = 0;
 
@@ -3168,6 +3175,9 @@ export class GameEngine {
     if (f.grounded) {
       f.groundTimer = 0.14;
       f.airJumpsLeft = f.polarity === 'WHITE' ? 1 : 0;
+      if (f.attackLiftResetLock <= 0) {
+        f.whiteAttackLiftsLeft = f.polarity === 'WHITE' ? 2 : 0;
+      }
     } else {
       f.groundTimer = Math.max(0, f.groundTimer - dt);
     }
@@ -3201,6 +3211,8 @@ export class GameEngine {
       f.polarity = f.polarity === 'BLACK' ? 'WHITE' : 'BLACK';
       f.polarityCd = POLARITY_COOLDOWN_MS / 1000;
       f.airJumpsLeft = f.polarity === 'WHITE' ? 1 : 0;
+      f.whiteAttackLiftsLeft = f.polarity === 'WHITE' ? 2 : 0;
+      f.attackLiftResetLock = 0;
       this.applyPolarityPhysics(f);
       f.squash = 0.2;
       this.emit({ type: 'flip', x: r1(torso.position.x), y: r1(torso.position.y), polarity: f.polarity });
@@ -3564,6 +3576,13 @@ export class GameEngine {
     const power = isEmpty ? 22.5 : heldW.type === 'HAMMER' ? 25 : heldW.type === 'BOXING' ? 26 : 21;
     const upY = this.hasAnomaly('REVERSE') ? 1 : -1;
     const aimingAgainstGrav = sy * upY > 0;
+    const canWhiteAttackLift =
+      f.polarity === 'WHITE' &&
+      !f.suctionActive &&
+      aimingAgainstGrav &&
+      sy * upY > 0.35 &&
+      f.whiteAttackLiftsLeft > 0;
+
     const counterParts = [
       f.parts.torso.body,
       f.parts.pelvis.body,
@@ -3604,8 +3623,32 @@ export class GameEngine {
       this.emit({ type: 'sound', name: 'wind', volume: 0.25, pitch: 1.35 });
     }
 
-    // Newton's 3rd law counter-impulse along gravity axis so spamming attacks never generates net upward lift
-    if (phantomLiftMomentum > 0 && !f.suctionActive) {
+    if (canWhiteAttackLift) {
+      // Allow up to 2 crisp, bounded upward swing-boosts in WHITE state before landing
+      f.whiteAttackLiftsLeft -= 1;
+      f.attackLiftResetLock = 0.24;
+      f.grounded = false;
+      f.groundTimer = 0;
+      const weightLiftFactor = heldW ? clamp(heldW.body.mass / 5.5, 0.78, 1.15) : 0.85;
+      const liftSpeed = 10.6 * weightLiftFactor * (sy * upY);
+      for (const name of BODY_PART_NAMES) {
+        const b = f.parts[name].body;
+        const mult = name === 'torso' || name === 'pelvis' ? 1.0 : 0.88;
+        Body.setVelocity(b, {
+          x: b.velocity.x,
+          y: upY * liftSpeed * mult,
+        });
+      }
+      f.squash = 0.2;
+      this.emit({
+        type: 'shock',
+        x: r1(f.parts.pelvis.body.position.x),
+        y: r1(f.parts.pelvis.body.position.y + 18 * f.scale * -upY),
+        r: 30,
+        color: this.colorLevel >= 25 ? (heldW ? WEAPONS_BY_ID[heldW.type].color : '#FFFFFF') : '#111113',
+      });
+    } else if (phantomLiftMomentum > 0 && !f.suctionActive) {
+      // After 2 lifts in WHITE (or any time in BLACK), enforce Newton's 3rd law so spamming cannot fly
       const dvCounter = (-upY * phantomLiftMomentum) / counterMass;
       for (const b of counterParts) {
         this.addVelocityImpulse(b, 0, dvCounter);
