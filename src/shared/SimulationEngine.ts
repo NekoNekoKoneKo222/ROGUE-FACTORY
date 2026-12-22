@@ -164,6 +164,8 @@ interface InternalPlayer {
   terminalCooldowns: Record<string, number>;
   lastHitBy: string | null;
   lastHitAt: number;
+  hitStreak: number;
+  hitStreakResetAt: number;
   ability: PlayerAbilityState;
   input: PlayerInput;
   aiState: {
@@ -377,8 +379,8 @@ export class SimulationEngine {
   constructor() {
     this.engine = Matter.Engine.create({
       gravity: { x: 0, y: 1.55, scale: 0.001 },
-      positionIterations: 6,
-      velocityIterations: 4,
+      positionIterations: 4,
+      velocityIterations: 3,
       enableSleeping: false,
     });
     this.world = this.engine.world;
@@ -623,7 +625,7 @@ export class SimulationEngine {
       this.spawnWindow(iw.app, iw.x, iw.y, null, false);
     }
 
-    // Spawn initial collectible file pickups
+    // Direct pickup file weapons (.txt / .zip / .png / .mp3 / .gif / .exe) — no app screens
     this.spawnPickup(420, 490, 'TXT');
     this.spawnPickup(720, 290, 'ZIP');
     this.spawnPickup(1020, 490, 'PNG');
@@ -733,6 +735,8 @@ export class SimulationEngine {
       terminalCooldowns: {},
       lastHitBy: null,
       lastHitAt: 0,
+      hitStreak: 0,
+      hitStreakResetAt: 0,
       ability: createPlayerAbilityState(characterId),
       input: { ...DEFAULT_INPUT },
       aiState: {
@@ -943,7 +947,7 @@ export class SimulationEngine {
   }
 
   private spawnPickup(x: number, y: number, forced?: BaseWeaponType) {
-    if (this.pickups.size >= 8) return;
+    if (this.pickups.size >= 6) return;
     const weaponId = forced ?? BASE_WEAPONS[Math.floor(Math.random() * BASE_WEAPONS.length)];
     const id = nextId('file');
     this.pickups.set(id, {
@@ -1423,10 +1427,27 @@ export class SimulationEngine {
       }
     }
 
+    // Anti-stunlock: track hit streak & apply diminishing combo damage scaling
+    let isComboBreaker = false;
+    if (attacker && attacker.id !== target.id) {
+      if (this.elapsed <= target.hitStreakResetAt) {
+        target.hitStreak += 1;
+      } else {
+        target.hitStreak = 1;
+      }
+      target.hitStreakResetAt = this.elapsed + 1.4;
+      if (target.hitStreak === 2) {
+        dmg *= 0.8;
+      } else if (target.hitStreak >= 3) {
+        dmg *= 0.6;
+        isComboBreaker = true;
+      }
+    }
+
     // Prevent one-shot unfair bursts
-    dmg = clamp(Math.round(dmg), 1, 38);
+    dmg = clamp(Math.round(dmg), 1, 34);
     target.hp = Math.max(0, target.hp - dmg);
-    target.hurtTimer = 0.24;
+    target.hurtTimer = 0.22;
     if (attacker && attacker.id !== target.id) {
       attacker.damageDealt += dmg;
       attacker.cycles += Math.min(18, Math.round(dmg * 0.8));
@@ -1441,6 +1462,7 @@ export class SimulationEngine {
     if (target.hp <= 0) {
       target.alive = false;
       target.deaths += 1;
+      target.hitStreak = 0;
       target.respawnTimer = this.mode === 'LAST_PROCESS' ? 9999 : RESPAWN_SECONDS;
       target.anim = 'KO';
       this.triggerRagdoll(target, knockX * 1.35, knockY * 1.2 - 5, 2.2);
@@ -1457,12 +1479,49 @@ export class SimulationEngine {
       return;
     }
 
-    if (forceRagdoll || dmg >= 15 || Math.hypot(knockX, knockY) >= 13.5) {
-      this.triggerRagdoll(target, knockX, knockY, clamp(0.65 + dmg * 0.025, 0.7, 1.45));
-    } else if (!target.ragdoll) {
+    // Automatic Combo Breaker on 3rd consecutive hit: burst attackers back & grant escape i-frames!
+    if (isComboBreaker) {
+      target.hitStreak = 0;
+      target.hitStreakResetAt = 0;
+      target.invulnTimer = Math.max(target.invulnTimer, 0.95);
+      if (target.ragdoll) {
+        this.clearRagdoll(target);
+      }
+      const escapeDirX = attacker
+        ? (target.body.position.x >= attacker.body.position.x ? 1 : -1)
+        : (knockX >= 0 ? 1 : -1);
       Matter.Body.setVelocity(target.body, {
-        x: target.body.velocity.x * 0.25 + knockX * 0.65,
-        y: target.body.velocity.y * 0.2 + knockY * 0.55,
+        x: escapeDirX * 10.5,
+        y: -7.5 * this.gravityDir,
+      });
+      for (const other of this.players.values()) {
+        if (other.id === target.id || !other.alive || other.ragdoll) continue;
+        const odx = other.body.position.x - px;
+        const ody = other.body.position.y - py;
+        const d = Math.hypot(odx, ody);
+        if (d > 0 && d < 165) {
+          const push = (1 - d / 165) * 14 + 5;
+          Matter.Body.setVelocity(other.body, {
+            x: (odx / d) * push,
+            y: -4.5 * this.gravityDir,
+          });
+        }
+      }
+      this.emitFx({ type: 'EXPLOSION', x: px, y: py, color: '#38BDF8', size: 110 });
+      this.emitFx({ type: 'TEXT_POP', x: px, y: py - 34, value: '脱出!', color: '#38BDF8' });
+      return;
+    }
+
+    if (forceRagdoll || dmg >= 16 || Math.hypot(knockX, knockY) >= 14) {
+      const ragDur = clamp(0.45 + dmg * 0.018, 0.48, 0.88);
+      target.invulnTimer = Math.max(target.invulnTimer, 0.42);
+      this.triggerRagdoll(target, knockX, knockY, ragDur);
+    } else if (!target.ragdoll) {
+      // Brief post-hit i-frames on every hit to prevent spam/stunlock
+      target.invulnTimer = Math.max(target.invulnTimer, 0.28);
+      Matter.Body.setVelocity(target.body, {
+        x: target.body.velocity.x * 0.2 + knockX * 0.72,
+        y: target.body.velocity.y * 0.2 + knockY * 0.6,
       });
     }
   }
@@ -1663,8 +1722,9 @@ export class SimulationEngine {
     const py = p.body.position.y;
     switch (roll) {
       case 0:
-        p.hp = Math.min(p.maxHp, p.hp + 28);
-        this.emitFx({ type: 'HEAL', x: px, y: py - 18, value: 'PATCH +28', color: '#10B981' });
+        p.energy = p.maxEnergy;
+        p.buff = { damageMult: 1.2, speedMult: 1.25, defenseMult: 1.0, jumpMult: 1.15, expiresAt: this.elapsed + 6, label: 'BOOST' };
+        this.emitFx({ type: 'TEXT_POP', x: px, y: py - 18, value: 'BOOST!', color: '#38BDF8' });
         break;
       case 1:
         p.buff = { damageMult: 1.35, speedMult: 1.28, defenseMult: 1.2, jumpMult: 1.15, expiresAt: this.elapsed + 7, label: 'OVERCLOCK' };
@@ -1846,7 +1906,12 @@ export class SimulationEngine {
     }
   }
 
-  public executeAppCommand(playerId: string, cmd: AppCommand): CommandResult {
+  public executeAppCommand(_playerId: string, _cmd: AppCommand): CommandResult {
+    // Pure Battle Update: in-game app system is permanently removed.
+    return { ok: false, message: 'アプリ機能は廃止されました' };
+  }
+
+  private _legacyAppCommandUnused(playerId: string, cmd: AppCommand): CommandResult {
     const p = this.players.get(playerId);
     if (!p) return { ok: false, message: 'プレイヤーが見つかりません' };
 
@@ -2262,7 +2327,7 @@ export class SimulationEngine {
     } else {
       const idx = p.inventory.findIndex((i) => i.uid === p.equippedUid);
       if (idx === -1 || idx === p.inventory.length - 1) {
-        p.equippedUid = null; // Cycle back to unarmed (character normal attack!)
+        p.equippedUid = null; // Cycle back to barehanded character normal attack
       } else {
         p.equippedUid = p.inventory[idx + 1].uid;
       }
@@ -2296,29 +2361,8 @@ export class SimulationEngine {
   }
 
   private tryTogglePossessWindow(p: InternalPlayer) {
-    if (p.possessingWindowId) {
-      const w = this.windows.get(p.possessingWindowId);
-      if (w) {
-        w.occupantIds = w.occupantIds.filter((id) => id !== p.id);
-        Matter.Body.setPosition(p.body, { x: w.body.position.x, y: Math.max(64, w.body.position.y - w.h / 2 - 40) });
-      }
-      p.possessingWindowId = null;
-      p.invulnTimer = Math.max(p.invulnTimer, 0.45);
-      this.emitFx({ type: 'TEXT_POP', x: p.body.position.x, y: p.body.position.y - 24, value: '脱出', color: '#38BDF8' });
-      return;
-    }
-    const px = p.body.position.x;
-    const py = p.body.position.y;
-    for (const w of this.windows.values()) {
-      if (w.crashed || w.isPopup) continue;
-      if (dist(px, py, w.body.position.x, w.body.position.y) < Math.max(w.w, w.h) * 0.65 + 42) {
-        p.possessingWindowId = w.id;
-        if (!w.occupantIds.includes(p.id)) w.occupantIds.push(p.id);
-        this.releaseGrab(p);
-        this.emitFx({ type: 'TEXT_POP', x: w.body.position.x, y: w.body.position.y - 28, value: `${w.title}入場`, color: '#38BDF8' });
-        return;
-      }
-    }
+    // Pure Battle Update: entering inside windows is permanently disabled.
+    p.possessingWindowId = null;
   }
 
   private trySwitchClone(p: InternalPlayer) {
@@ -2652,10 +2696,6 @@ export class SimulationEngine {
       }
     }
 
-    if (p.energy > 65 && p.hp < 50 && Math.random() < 0.015) {
-      this.executeAppCommand(p.id, { kind: 'TERMINAL_CMD', command: 'repair self' });
-    }
-
     p.input = input;
   }
 
@@ -2678,10 +2718,7 @@ export class SimulationEngine {
       p.buff = null;
     }
 
-    // Regenerate Image Shield slowly when unbroken
-    if (this.elapsed >= p.shieldBrokenUntil && p.shieldHp < p.shieldMaxHp && !p.crouching) {
-      p.shieldHp = Math.min(p.shieldMaxHp, p.shieldHp + 3.5 * dt);
-    }
+    // Passive HP & shield regeneration over time disabled per pure battle rules.
 
     // Media Player passive sonic pulse
     if (p.alive && p.mediaPlaying) {
@@ -2724,7 +2761,8 @@ export class SimulationEngine {
       if (p.ragdoll.timer <= 0) {
         this.clearRagdoll(p);
         p.anim = 'GetUp';
-        p.hurtTimer = 0.25;
+        p.hurtTimer = 0.2;
+        p.invulnTimer = Math.max(p.invulnTimer, 0.55); // Wake-up protection against knockback trapping
       } else {
         p.anim = 'Ragdoll';
       }
@@ -2877,7 +2915,7 @@ export class SimulationEngine {
       if (p.crouching) p.slideTimer = 0.26;
       const dir = input.left ? -1 : input.right ? 1 : p.facing;
       Matter.Body.setVelocity(p.body, { x: dir * 15.5, y: p.body.velocity.y * 0.25 });
-      p.invulnTimer = Math.max(p.invulnTimer, 0.18);
+      p.invulnTimer = Math.max(p.invulnTimer, 0.26);
       this.emitFx({ type: 'TEXT_POP', x: px, y: p.body.position.y, value: '>>', color: p.color });
     }
 
@@ -3301,7 +3339,7 @@ export class SimulationEngine {
   private updatePickups(dt: number) {
     this.pickupSpawnTimer -= dt;
     if (this.pickupSpawnTimer <= 0) {
-      this.pickupSpawnTimer = 7.5;
+      this.pickupSpawnTimer = 8.0;
       this.spawnPickup(120 + Math.random() * (WORLD_WIDTH - 240), 120);
     }
 
@@ -3632,7 +3670,7 @@ export class SimulationEngine {
     };
   }
 
-  public getSnapshot(): GameSnapshot {
+  public getSnapshot(includeStatic = true): GameSnapshot {
     const players: PlayerSnapshot[] = [];
     for (const p of this.players.values()) {
       let limbs: RagdollLimbSnapshot[] | null = null;
@@ -3793,7 +3831,7 @@ export class SimulationEngine {
         facing: v.facing,
       })),
       captureZones: this.captureZones.map((cz) => ({ ...cz })),
-      platforms: this.platforms,
+      platforms: includeStatic ? this.platforms : [],
       iceWalls: Array.from(this.iceWalls.values()).map((iw) => ({
         id: iw.id,
         ownerId: iw.ownerId,
@@ -3806,16 +3844,63 @@ export class SimulationEngine {
         life: Math.round(iw.life * 10) / 10,
         maxLife: iw.maxLife,
       })),
-      portals: this.portals.map((ptl) => ({ ...ptl, life: Math.round(ptl.life * 10) / 10 })),
-      beams: this.beams.map((b) => ({ ...b })),
-      lightningArcs: this.lightningArcs.map((l) => ({ ...l })),
-      summons: Array.from(this.summons.values()).map(({ attackTimer: _a, body: _b, ...rest }) => rest),
-      zones: this.zones.map((z) => ({ ...z })),
-      tethers: this.tethers.map((t) => ({ ...t })),
-      desktopIcons: this.desktopIcons.map((ic) => ({ ...ic })),
-      wallpaperCracks: this.wallpaperCracks.map((c) => ({ ...c })),
+      portals: this.portals.map((ptl) => ({
+        ...ptl,
+        ax: Math.round(ptl.ax),
+        ay: Math.round(ptl.ay),
+        bx: Math.round(ptl.bx),
+        by: Math.round(ptl.by),
+        life: Math.round(ptl.life * 10) / 10,
+      })),
+      beams: this.beams.map((b) => ({
+        ...b,
+        x1: Math.round(b.x1),
+        y1: Math.round(b.y1),
+        x2: Math.round(b.x2),
+        y2: Math.round(b.y2),
+        life: Math.round(b.life * 100) / 100,
+      })),
+      lightningArcs: this.lightningArcs.map((l) => ({
+        ...l,
+        points: l.points.map((pt) => ({ x: Math.round(pt.x), y: Math.round(pt.y) })),
+        life: Math.round(l.life * 100) / 100,
+      })),
+      summons: Array.from(this.summons.values()).map(({ attackTimer: _a, body: _b, ...rest }) => ({
+        ...rest,
+        x: Math.round(rest.x),
+        y: Math.round(rest.y),
+        hp: Math.round(rest.hp),
+        life: Math.round(rest.life * 10) / 10,
+      })),
+      zones: this.zones.map((z) => ({
+        ...z,
+        x: Math.round(z.x),
+        y: Math.round(z.y),
+        life: Math.round(z.life * 10) / 10,
+      })),
+      tethers: this.tethers.map((t) => ({
+        ...t,
+        x1: Math.round(t.x1),
+        y1: Math.round(t.y1),
+        x2: Math.round(t.x2),
+        y2: Math.round(t.y2),
+        life: Math.round(t.life * 10) / 10,
+      })),
+      desktopIcons: this.desktopIcons.map((ic) => ({
+        ...ic,
+        x: Math.round(ic.x),
+        y: Math.round(ic.y),
+        vx: Math.round(ic.vx),
+        vy: Math.round(ic.vy),
+      })),
+      wallpaperCracks: this.wallpaperCracks.slice(-16).map((c) => ({
+        ...c,
+        x: Math.round(c.x),
+        y: Math.round(c.y),
+        life: Math.round(c.life * 10) / 10,
+      })),
       taskbarDamagedTimer: Math.round(this.taskbarDamagedTimer * 10) / 10,
-      fx: fxOut,
+      fx: fxOut.slice(-24),
     };
   }
 }

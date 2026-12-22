@@ -209,7 +209,7 @@ function startRoomMatch(io: SocketIOServer, room: RoomRecord) {
   io.to(room.code).emit('game:started', { mode: room.mode, mapId: room.mapId });
   io.to(room.code).emit('game:snapshot', sim.getSnapshot());
 
-  // 60Hz fixed physics tick, 20Hz snapshot broadcast
+  // 60Hz fixed physics tick, 30Hz lightweight volatile snapshot broadcast
   room.interval = setInterval(() => {
     if (!room.sim) return;
     room.sim.step(FIXED_DT);
@@ -217,13 +217,13 @@ function startRoomMatch(io: SocketIOServer, room: RoomRecord) {
 
     if (room.sim.phase === 'FINISHED' && room.phase !== 'FINISHED') {
       room.phase = 'FINISHED';
-      io.to(room.code).emit('game:snapshot', room.sim.getSnapshot());
+      io.to(room.code).emit('game:snapshot', room.sim.getSnapshot(true));
       broadcastRoomState(io, room);
       return;
     }
 
-    if (room.snapshotTick % 3 === 0) {
-      io.to(room.code).emit('game:snapshot', room.sim.getSnapshot());
+    if (room.snapshotTick % 2 === 0) {
+      io.volatile.to(room.code).emit('game:snapshot', room.sim.getSnapshot(false));
     }
   }, Math.round(FIXED_DT * 1000));
 }
@@ -293,6 +293,8 @@ async function bootstrap() {
       origin: true,
       credentials: false,
     },
+    perMessageDeflate: false,
+    httpCompression: false,
     pingInterval: 5000,
     pingTimeout: 10000,
   });
@@ -517,29 +519,6 @@ async function bootstrap() {
       }
       const weapon = room.sim.cycleWeapon(ref.playerId);
       cb?.({ ok: true, weapon });
-    });
-
-    socket.on('game:app_cmd', (cmd: AppCommand, cb?: (res: unknown) => void) => {
-      const ref = socketToRoom.get(socket.id);
-      if (!ref) return;
-      const room = rooms.get(ref.code);
-      if (!room?.sim || room.phase !== 'PLAYING') {
-        cb?.({ ok: false, message: 'Match not active' });
-        return;
-      }
-      const res = room.sim.executeAppCommand(ref.playerId, cmd);
-      cb?.(res);
-    });
-
-    socket.on('game:list_processes', (cb?: (res: unknown) => void) => {
-      const ref = socketToRoom.get(socket.id);
-      if (!ref) return;
-      const room = rooms.get(ref.code);
-      if (!room?.sim) {
-        cb?.([]);
-        return;
-      }
-      cb?.(room.sim.getPlayerProcesses(ref.playerId));
     });
 
     socket.on('disconnect', () => {

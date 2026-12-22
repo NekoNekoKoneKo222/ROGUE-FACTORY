@@ -7,7 +7,7 @@ interface AbilityHUDProps {
   me: PlayerSnapshot;
 }
 
-export function AbilityHUD({ me }: AbilityHUDProps) {
+export const AbilityHUD = React.memo(function AbilityHUD({ me }: AbilityHUDProps) {
   const def = getCharacterDef(me.characterId);
   const specCd = Math.max(0, me.specialCooldown);
   const specMax = Math.max(0.1, me.specialMaxCooldown || def.special.cooldown || 8);
@@ -16,7 +16,7 @@ export function AbilityHUD({ me }: AbilityHUDProps) {
   const equipped = me.equippedWeapon ? WEAPON_DEFS[me.equippedWeapon] : null;
 
   return (
-    <div className="pointer-events-none absolute bottom-12 left-1/2 -translate-x-1/2 z-20 flex items-end gap-2 px-2 max-w-full">
+    <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-end gap-2 px-2 max-w-full">
       {/* キャラ名 & パッシブ */}
       <div className="hidden sm:flex flex-col justify-center px-2.5 py-1.5 bg-[#0B111C]/90 border border-slate-700/90 rounded-md min-w-[104px]">
         <div className="flex items-center gap-1.5">
@@ -97,20 +97,16 @@ export function AbilityHUD({ me }: AbilityHUDProps) {
         </div>
       </div>
 
-      {/* ダッシュ & ウィンドウ2.0操作ヒント */}
-      <div className="hidden md:flex flex-col justify-center px-2.5 py-1.5 bg-[#0B111C]/90 border border-slate-700/90 rounded-md min-w-[96px]">
+      {/* ダッシュ & ウィンドウ操作ヒント */}
+      <div className="hidden md:flex flex-col justify-center px-2.5 py-1.5 bg-[#0B111C]/90 border border-slate-700/90 rounded-md min-w-[106px]">
         <div className="flex items-center justify-between text-[9px] font-mono text-slate-400">
-          <span>Q · K · V</span>
+          <span>Q · E · F · K</span>
           <span className={dashPct >= 100 ? 'text-sky-300' : 'text-slate-500'}>
             {me.dashCooldown > 0 ? `${me.dashCooldown.toFixed(1)}s` : 'OK'}
           </span>
         </div>
         <div className="text-[10px] font-mono text-slate-300 mt-0.5">
-          {me.possessingWindowId
-            ? 'V: 窓から脱出'
-            : me.characterId === 'WHITE'
-              ? '蹴/入/C交換'
-              : '回避/蹴/入'}
+          {me.characterId === 'WHITE' ? '回避/掴/投/C交換' : '回避/掴/投/蹴'}
         </div>
         <div className="mt-1 h-1 w-full bg-slate-800 rounded overflow-hidden">
           <div className="h-full bg-sky-400 transition-[width] duration-75" style={{ width: `${dashPct}%` }} />
@@ -118,4 +114,4 @@ export function AbilityHUD({ me }: AbilityHUDProps) {
       </div>
     </div>
   );
-}
+});

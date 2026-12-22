@@ -53,13 +53,19 @@ interface FloatingText {
 }
 
 export class BreakOsScene extends Phaser.Scene {
+  private gridGfx!: Phaser.GameObjects.Graphics;
   private gfx!: Phaser.GameObjects.Graphics;
   private textPool: Phaser.GameObjects.Text[] = [];
   private labelPool: Phaser.GameObjects.Text[] = [];
   private bgImage: Phaser.GameObjects.Image | null = null;
   private snapshot: GameSnapshot | null = null;
-  private prevSnapshot: GameSnapshot | null = null;
+  private cachedPlatforms: GameSnapshot['platforms'] = [];
+  private prevPlayerMap = new Map<string, PlayerSnapshot>();
+  private windowMap = new Map<string, WindowSnapshot>();
+  private colorCache = new Map<string, number>();
   private interpT = 1;
+  private lastSnapAt = 0;
+  private snapInterval = 0.033;
   private localPlayerId = '';
   private quality: GraphicsQuality = 'HIGH';
   private theme: WallpaperTheme = 'GRAPHITE';
@@ -68,11 +74,23 @@ export class BreakOsScene extends Phaser.Scene {
   private floats: FloatingText[] = [];
   private seenFxIds = new Set<string>();
   private shakeTime = 0;
+  private shakeMaxTime = 0.12;
   private shakeIntensity = 0;
   private hitstopTimer = 0;
 
   private aimX = WORLD_WIDTH / 2;
   private aimY = WORLD_HEIGHT / 2;
+  private autoAimLocked = false;
+
+  private parseHex(hex: string): number {
+    const cached = this.colorCache.get(hex);
+    if (cached !== undefined) return cached;
+    const clean = hex.charCodeAt(0) === 35 ? hex.slice(1) : hex;
+    const val = Number.parseInt(clean, 16);
+    const num = Number.isNaN(val) ? 0xffffff : val;
+    if (this.colorCache.size < 256) this.colorCache.set(hex, num);
+    return num;
+  }
 
   constructor() {
     super({ key: 'BreakOsScene' });
@@ -106,6 +124,7 @@ export class BreakOsScene extends Phaser.Scene {
       this.bgImage.setAlpha(0.92);
     }
 
+    this.gridGfx = this.add.graphics();
     this.gfx = this.add.graphics();
     this.applyTheme(this.theme);
 
@@ -141,6 +160,7 @@ export class BreakOsScene extends Phaser.Scene {
 
   public setQuality(q: GraphicsQuality) {
     this.quality = q;
+    this.drawStaticGrid();
   }
 
   public setTheme(theme: WallpaperTheme) {
@@ -148,27 +168,69 @@ export class BreakOsScene extends Phaser.Scene {
     this.applyTheme(theme);
   }
 
+  private drawStaticGrid() {
+    if (!this.gridGfx) return;
+    this.gridGfx.clear();
+    if (this.quality === 'LOW') return;
+    this.gridGfx.lineStyle(1, 0x94a3b8, this.theme === 'BLUEPRINT' ? 0.14 : 0.06);
+    this.gridGfx.beginPath();
+    for (let x = 0; x <= WORLD_WIDTH; x += 80) {
+      this.gridGfx.moveTo(x, 0);
+      this.gridGfx.lineTo(x, FLOOR_Y);
+    }
+    for (let y = 0; y <= FLOOR_Y; y += 80) {
+      this.gridGfx.moveTo(0, y);
+      this.gridGfx.lineTo(WORLD_WIDTH, y);
+    }
+    this.gridGfx.strokePath();
+  }
+
   private applyTheme(theme: WallpaperTheme) {
     if (!this.cameras?.main) return;
     if (theme === 'BLUEPRINT') {
-      this.cameras.main.setBackgroundColor('#0D2342');
-      this.bgImage?.setTint(0x60a5fa).setAlpha(0.45);
+      this.cameras.main.setBackgroundColor('#163A66');
+      this.bgImage?.setTint(0x93c5fd).setAlpha(0.5);
     } else if (theme === 'SLATE') {
-      this.cameras.main.setBackgroundColor('#1E242E');
-      this.bgImage?.setTint(0xdbeafe).setAlpha(0.32);
+      this.cameras.main.setBackgroundColor('#2F3A4A');
+      this.bgImage?.setTint(0xf1f5f9).setAlpha(0.4);
     } else {
-      this.cameras.main.setBackgroundColor('#131924');
-      this.bgImage?.clearTint().setAlpha(0.92);
+      this.cameras.main.setBackgroundColor('#253247');
+      this.bgImage?.setTint(0xcbd5e1).setAlpha(0.58);
     }
+    this.drawStaticGrid();
   }
 
-  public setAimWorld(wx: number, wy: number) {
+  private getLuminance(colorNum: number): number {
+    const r = (colorNum >> 16) & 255;
+    const g = (colorNum >> 8) & 255;
+    const b = colorNum & 255;
+    return 0.299 * r + 0.587 * g + 0.114 * b;
+  }
+
+  public setAimWorld(wx: number, wy: number, autoLocked = false) {
     this.aimX = wx;
     this.aimY = wy;
+    this.autoAimLocked = autoLocked;
   }
 
   public pushSnapshot(next: GameSnapshot) {
-    this.prevSnapshot = this.snapshot;
+    this.prevPlayerMap.clear();
+    if (this.snapshot) {
+      for (const p of this.snapshot.players) {
+        this.prevPlayerMap.set(p.id, p);
+      }
+    }
+    if (next.platforms.length > 0) {
+      this.cachedPlatforms = next.platforms;
+    }
+    const now = performance.now();
+    if (this.lastSnapAt > 0) {
+      const measured = (now - this.lastSnapAt) / 1000;
+      if (measured > 0.008 && measured < 0.2) {
+        this.snapInterval = this.snapInterval * 0.7 + measured * 0.3;
+      }
+    }
+    this.lastSnapAt = now;
     this.snapshot = next;
     this.interpT = 0;
 
@@ -186,17 +248,14 @@ export class BreakOsScene extends Phaser.Scene {
   private handleFx(fx: MatchEventFX) {
     if (fx.type === 'WINDOW_BREAK') {
       soundFX.playWindowBreak();
-      this.spawnShards(fx.x, fx.y, this.quality === 'LOW' ? 10 : this.quality === 'MEDIUM' ? 18 : 28, fx.color || '#E2E8F0');
+      this.spawnShards(fx.x, fx.y, this.quality === 'LOW' ? 10 : this.quality === 'MEDIUM' ? 18 : 26, fx.color || '#E2E8F0');
       this.rings.push({ x: fx.x, y: fx.y, r: 10, maxR: 90 * (fx.size ?? 1), color: fx.color || '#38BDF8', life: 0.35, maxLife: 0.35 });
-      this.shake(0.18, 6);
       this.floats.push({ x: fx.x, y: fx.y - 16, vy: -48, text: 'クラッシュ!', color: '#F97316', life: 0.9, maxLife: 0.9, size: 17 });
     } else if (fx.type === 'EXPLOSION') {
       soundFX.playExplosion();
       const s = fx.size ?? 1;
       this.rings.push({ x: fx.x, y: fx.y, r: 12, maxR: 135 * s, color: fx.color || '#F97316', life: 0.38, maxLife: 0.38 });
-      this.spawnShards(fx.x, fx.y, this.quality === 'LOW' ? 8 : 16, fx.color || '#FB923C');
-      this.shake(0.24, 9 * s);
-      this.hitstopTimer = Math.max(this.hitstopTimer, 0.035);
+      this.spawnShards(fx.x, fx.y, this.quality === 'LOW' ? 8 : 14, fx.color || '#FB923C');
     } else if (fx.type === 'HIT') {
       soundFX.playHit(Number(fx.value) >= 15);
       this.floats.push({
@@ -209,13 +268,9 @@ export class BreakOsScene extends Phaser.Scene {
         maxLife: 0.68,
         size: Number(fx.value) >= 15 ? 20 : 14,
       });
-      if (Number(fx.value) >= 15) {
-        this.shake(0.12, 4.5);
-        this.hitstopTimer = Math.max(this.hitstopTimer, 0.028);
-      }
     } else if (fx.type === 'KO') {
       soundFX.playKo();
-      this.shake(0.32, 11);
+      this.shake(0.14, 1.8);
       this.rings.push({ x: fx.x, y: fx.y, r: 16, maxR: 170, color: '#F97316', life: 0.5, maxLife: 0.5 });
       this.floats.push({ x: fx.x, y: fx.y - 20, vy: -42, text: 'KO!', color: '#F97316', life: 1.25, maxLife: 1.25, size: 28 });
     } else if (fx.type === 'REFLECT') {
@@ -238,7 +293,6 @@ export class BreakOsScene extends Phaser.Scene {
       });
     } else if (fx.type === 'BEAM') {
       soundFX.playBeam((fx.size ?? 1) >= 1.5);
-      this.shake(0.08, 3 * (fx.size ?? 1));
     } else if (fx.type === 'FIREBALL') {
       soundFX.playFireball();
       this.rings.push({ x: fx.x, y: fx.y, r: 10, maxR: 70 * (fx.size ?? 1), color: fx.color || '#F97316', life: 0.28, maxLife: 0.28 });
@@ -247,19 +301,16 @@ export class BreakOsScene extends Phaser.Scene {
     } else if (fx.type === 'CHORD') {
       soundFX.playChord();
       this.rings.push({ x: fx.x, y: fx.y, r: 16, maxR: 150, color: fx.color || '#4ADE80', life: 0.42, maxLife: 0.42 });
-      this.shake(0.14, 5);
     } else if (fx.type === 'PUNCH_ARC') {
       soundFX.playPunch((fx.size ?? 1) >= 1.4);
       this.rings.push({ x: fx.x, y: fx.y, r: 6, maxR: 42 * (fx.size ?? 1), color: fx.color || '#EF4444', life: 0.18, maxLife: 0.18 });
     } else if (fx.type === 'KICK') {
       soundFX.playKick();
       this.rings.push({ x: fx.x, y: fx.y, r: 8, maxR: 54, color: fx.color || '#F97316', life: 0.22, maxLife: 0.22 });
-      this.shake(0.11, 4);
     } else if (fx.type === 'GROUND_SMASH') {
       soundFX.playGroundSmash();
       this.rings.push({ x: fx.x, y: fx.y, r: 16, maxR: 165 * (fx.size ?? 1), color: fx.color || '#EF4444', life: 0.36, maxLife: 0.36 });
       this.spawnShards(fx.x, fx.y, this.quality === 'LOW' ? 6 : 12, fx.color || '#F97316');
-      this.shake(0.24, 8 * (fx.size ?? 1));
     } else if (fx.type === 'ICE_FREEZE') {
       soundFX.playIce();
       this.rings.push({ x: fx.x, y: fx.y, r: 8, maxR: 48, color: '#7DD3FC', life: 0.28, maxLife: 0.28 });
@@ -268,25 +319,25 @@ export class BreakOsScene extends Phaser.Scene {
       this.rings.push({ x: fx.x, y: fx.y, r: 10, maxR: 62, color: '#38BDF8', life: 0.3, maxLife: 0.3 });
     } else if (fx.type === 'LIGHTNING') {
       soundFX.playLightning();
-      this.shake(0.1, 3.8);
     } else if (fx.type === 'OVERCHARGE') {
       soundFX.playLightning();
       this.rings.push({ x: fx.x, y: fx.y, r: 16, maxR: 145, color: '#FACC15', life: 0.38, maxLife: 0.38 });
-      this.shake(0.22, 7.5);
     } else if (fx.type === 'PORTAL_WARP') {
       soundFX.playPortal();
       this.rings.push({ x: fx.x, y: fx.y, r: 6, maxR: 58, color: '#A855F7', life: 0.28, maxLife: 0.28 });
     } else if (fx.type === 'SPACE_BURST') {
       soundFX.playPortal();
       this.rings.push({ x: fx.x, y: fx.y, r: 14, maxR: 155, color: '#C084FC', life: 0.4, maxLife: 0.4 });
-      this.shake(0.18, 6.5);
     }
   }
 
   private shake(duration: number, intensity: number) {
     if (this.quality === 'LOW') return;
-    this.shakeTime = Math.max(this.shakeTime, duration);
-    this.shakeIntensity = Math.max(this.shakeIntensity, intensity);
+    const clampedDur = Math.min(0.16, duration);
+    const clampedInt = Math.min(2.0, intensity);
+    this.shakeTime = Math.max(this.shakeTime, clampedDur);
+    this.shakeMaxTime = Math.max(0.05, this.shakeTime);
+    this.shakeIntensity = Math.min(2.0, Math.max(this.shakeIntensity, clampedInt));
   }
 
   private spawnShards(x: number, y: number, count: number, color: string) {
@@ -313,19 +364,19 @@ export class BreakOsScene extends Phaser.Scene {
 
   update(_time: number, deltaMs: number) {
     const dt = Math.min(0.05, deltaMs / 1000);
-    if (this.hitstopTimer > 0) {
-      this.hitstopTimer -= dt;
-      return;
-    }
+    this.hitstopTimer = 0;
 
-    this.interpT = Math.min(1, this.interpT + dt * 20);
+    this.interpT = Math.min(1, this.interpT + dt / Math.max(0.016, this.snapInterval));
 
-    // Camera shake
+    // Smooth, gentle damped micro-shake (KO only) so the camera stays rock-steady
     if (this.shakeTime > 0) {
-      this.shakeTime -= dt;
-      const ox = (Math.random() - 0.5) * 2 * this.shakeIntensity;
-      const oy = (Math.random() - 0.5) * 2 * this.shakeIntensity;
+      this.shakeTime = Math.max(0, this.shakeTime - dt);
+      const decay = this.shakeTime / this.shakeMaxTime;
+      const amp = this.shakeIntensity * decay * decay;
+      const ox = (Math.random() - 0.5) * 2 * amp;
+      const oy = (Math.random() - 0.5) * 2 * amp;
       this.cameras.main.setScroll(ox, oy);
+      if (this.shakeTime === 0) this.shakeIntensity = 0;
     } else {
       this.cameras.main.setScroll(0, 0);
     }
@@ -384,50 +435,51 @@ export class BreakOsScene extends Phaser.Scene {
     const putLabel = (x: number, y: number, txt: string, color = '#E2E8F0', size = '11px', bg?: string) => {
       if (labelIdx >= this.labelPool.length) return;
       const t = this.labelPool[labelIdx++];
-      t.setVisible(true);
-      t.setPosition(x, y);
-      t.setText(txt);
-      t.setFontSize(size);
-      t.setColor(color);
-      t.setBackgroundColor(bg ?? 'transparent');
-      t.setPadding(bg ? 3 : 0, bg ? 1 : 0);
+      if (!t.visible) t.setVisible(true);
+      if (Math.abs(t.x - x) > 0.25 || Math.abs(t.y - y) > 0.25) t.setPosition(x, y);
+      if (t.text !== txt) t.setText(txt);
+      const nextBg = bg ?? 'transparent';
+      if (t.getData('_sz') !== size) {
+        t.setFontSize(size);
+        t.setData('_sz', size);
+      }
+      if (t.getData('_col') !== color) {
+        t.setColor(color);
+        t.setData('_col', color);
+      }
+      if (t.getData('_bg') !== nextBg) {
+        t.setBackgroundColor(nextBg);
+        t.setPadding(bg ? 3 : 0, bg ? 1 : 0);
+        t.setData('_bg', nextBg);
+      }
     };
 
     const putFloat = (x: number, y: number, txt: string, color: string, size: number, alpha: number) => {
       if (textIdx >= this.textPool.length) return;
       const t = this.textPool[textIdx++];
-      t.setVisible(true);
+      if (!t.visible) t.setVisible(true);
       t.setPosition(x, y);
-      t.setText(txt);
-      t.setColor(color);
-      t.setFontSize(`${size}px`);
+      if (t.text !== txt) t.setText(txt);
+      if (t.getData('_col') !== color) {
+        t.setColor(color);
+        t.setData('_col', color);
+      }
+      if (t.getData('_sz') !== size) {
+        t.setFontSize(`${size}px`);
+        t.setData('_sz', size);
+      }
       t.setAlpha(alpha);
     };
 
     // Hide unused text pool slots at end
     const snap = this.snapshot;
     if (!snap) {
-      for (const l of this.labelPool) l.setVisible(false);
-      for (const t of this.textPool) t.setVisible(false);
+      for (const l of this.labelPool) if (l.visible) l.setVisible(false);
+      for (const t of this.textPool) if (t.visible) t.setVisible(false);
       return;
     }
 
-    // Subtle procedural architectural grid lines if quality allows
-    if (this.quality !== 'LOW') {
-      g.lineStyle(1, 0x94a3b8, this.theme === 'BLUEPRINT' ? 0.14 : 0.06);
-      for (let x = 0; x <= WORLD_WIDTH; x += 80) {
-        g.beginPath();
-        g.moveTo(x, 0);
-        g.lineTo(x, FLOOR_Y);
-        g.strokePath();
-      }
-      for (let y = 0; y <= FLOOR_Y; y += 80) {
-        g.beginPath();
-        g.moveTo(0, y);
-        g.lineTo(WORLD_WIDTH, y);
-        g.strokePath();
-      }
-    }
+    // Static architectural grid is pre-rendered once into this.gridGfx for zero per-frame overhead.
 
     // Wallpaper cracks (Desktop Destruction)
     if (snap.wallpaperCracks && snap.wallpaperCracks.length > 0) {
@@ -451,7 +503,7 @@ export class BreakOsScene extends Phaser.Scene {
     if (snap.desktopIcons && snap.desktopIcons.length > 0) {
       for (const ic of snap.desktopIcons) {
         if (ic.broken) continue;
-        const col = Phaser.Display.Color.HexStringToColor(ic.color).color;
+        const col = this.parseHex(ic.color);
         g.fillStyle(col, 0.32);
         g.fillRoundedRect(ic.x - 16, ic.y - 16, 32, 26, 4);
         g.lineStyle(1.5, col, 0.75);
@@ -487,8 +539,12 @@ export class BreakOsScene extends Phaser.Scene {
       g.fillRect(0, 0, snap.safeZoneLeft, FLOOR_Y);
       g.fillRect(snap.safeZoneRight, 0, WORLD_WIDTH - snap.safeZoneRight, FLOOR_Y);
       g.lineStyle(3, 0xef4444, 0.85);
-      g.strokeLineShape(new Phaser.Geom.Line(snap.safeZoneLeft, 0, snap.safeZoneLeft, FLOOR_Y));
-      g.strokeLineShape(new Phaser.Geom.Line(snap.safeZoneRight, 0, snap.safeZoneRight, FLOOR_Y));
+      g.beginPath();
+      g.moveTo(snap.safeZoneLeft, 0);
+      g.lineTo(snap.safeZoneLeft, FLOOR_Y);
+      g.moveTo(snap.safeZoneRight, 0);
+      g.lineTo(snap.safeZoneRight, FLOOR_Y);
+      g.strokePath();
     }
 
     // Capture Zones (SYSTEM_CAPTURE)
@@ -529,7 +585,8 @@ export class BreakOsScene extends Phaser.Scene {
     }
 
     // Arena Platforms (Folders / Monitor / Rack / Recycle Bin)
-    for (const plat of snap.platforms) {
+    const platforms = snap.platforms.length > 0 ? snap.platforms : this.cachedPlatforms;
+    for (const plat of platforms) {
       const x = plat.x - plat.w / 2;
       const y = plat.y - plat.h / 2;
       if (plat.kind === 'RECYCLE') {
@@ -557,13 +614,13 @@ export class BreakOsScene extends Phaser.Scene {
 
     // Paint spawned shapes
     for (const s of snap.paintShapes) {
-      const col = Phaser.Display.Color.HexStringToColor(s.color).color;
+      const col = this.parseHex(s.color);
       this.drawRotatedRect(g, s.x, s.y, s.kind === 'circle' ? s.w : s.w, s.kind === 'circle' ? s.w : s.h, s.angle, col, 0.85, 0xffffff, s.kind === 'circle');
     }
 
     // Field Zones (STRING_NET, STICKY_SLIME, TIME_SLOW)
     for (const z of snap.zones ?? []) {
-      const col = Phaser.Display.Color.HexStringToColor(z.color).color;
+      const col = this.parseHex(z.color);
       const fade = Math.max(0.18, Math.min(1, z.life / Math.max(0.01, z.maxLife)));
       if (z.kind === 'STRING_NET') {
         g.fillStyle(col, 0.1 * fade);
@@ -629,7 +686,7 @@ export class BreakOsScene extends Phaser.Scene {
 
     // Summons (CLONE, TURRET, REMOTE_BOMB, STONE_PILLAR, AFTERIMAGE, REFLECT_WALL, MIRROR_WALL)
     for (const sm of snap.summons ?? []) {
-      const col = Phaser.Display.Color.HexStringToColor(sm.color).color;
+      const col = this.parseHex(sm.color);
       const fade = Math.max(0.25, Math.min(1, sm.life / Math.max(0.01, sm.maxLife)));
       if (sm.kind === 'CLONE' || sm.kind === 'AFTERIMAGE') {
         const a = sm.kind === 'AFTERIMAGE' ? 0.4 * fade : 0.78 * fade;
@@ -682,7 +739,7 @@ export class BreakOsScene extends Phaser.Scene {
 
     // Portals (PURPLE)
     for (const pt of snap.portals ?? []) {
-      const col = Phaser.Display.Color.HexStringToColor(pt.color).color;
+      const col = this.parseHex(pt.color);
       const pulse = Math.sin(snap.elapsed * 8) * 3;
       g.lineStyle(1, col, 0.25);
       g.beginPath();
@@ -703,7 +760,7 @@ export class BreakOsScene extends Phaser.Scene {
     for (const pk of snap.pickups) {
       const def = WEAPON_DEFS[pk.weaponId];
       const bob = Math.sin(snap.elapsed * 4 + pk.x * 0.05) * 4;
-      const col = Phaser.Display.Color.HexStringToColor(def.color).color;
+      const col = this.parseHex(def.color);
       g.fillStyle(0xf8fafc, 0.95);
       g.fillRoundedRect(pk.x - 13, pk.y - 16 + bob, 26, 30, 3);
       g.lineStyle(2, col, 1);
@@ -742,9 +799,14 @@ export class BreakOsScene extends Phaser.Scene {
     }
 
     // Grab constraint tether lines (with procedural anchor)
+    // Grab constraint tether lines (O(1) window lookup)
+    this.windowMap.clear();
+    for (const w of snap.windows) {
+      this.windowMap.set(w.id, w);
+    }
     for (const p of snap.players) {
       if (!p.grabbedWindowId) continue;
-      const win = snap.windows.find((w) => w.id === p.grabbedWindowId);
+      const win = this.windowMap.get(p.grabbedWindowId);
       if (!win) continue;
       const tx = p.grabAnchorX ?? win.x;
       const ty = p.grabAnchorY ?? (win.y - win.h * 0.35);
@@ -757,7 +819,7 @@ export class BreakOsScene extends Phaser.Scene {
 
     // Skill Tethers (PINK string hook etc.)
     for (const tt of snap.tethers ?? []) {
-      const col = Phaser.Display.Color.HexStringToColor(tt.color).color;
+      const col = this.parseHex(tt.color);
       g.lineStyle(2.8, col, 0.92);
       g.beginPath();
       g.moveTo(tt.x1, tt.y1);
@@ -767,7 +829,7 @@ export class BreakOsScene extends Phaser.Scene {
 
     // Players (stickmen or ragdolls)
     for (const p of snap.players) {
-      const prev = this.prevSnapshot?.players.find((x) => x.id === p.id);
+      const prev = this.prevPlayerMap.get(p.id);
       const drawP: PlayerSnapshot = prev && !p.ragdollLimbs && !prev.ragdollLimbs
         ? { ...p, x: this.lerp(prev.x, p.x), y: this.lerp(prev.y, p.y) }
         : p;
@@ -777,7 +839,7 @@ export class BreakOsScene extends Phaser.Scene {
     // Beams (BLACK)
     for (const b of snap.beams ?? []) {
       const fade = Math.max(0.15, b.life / Math.max(0.01, b.maxLife));
-      const acc = Phaser.Display.Color.HexStringToColor(b.accentColor).color;
+      const acc = this.parseHex(b.accentColor);
       g.lineStyle(b.width * 2.1, acc, 0.42 * fade);
       g.beginPath();
       g.moveTo(b.x1, b.y1);
@@ -794,7 +856,7 @@ export class BreakOsScene extends Phaser.Scene {
     for (const arc of snap.lightningArcs ?? []) {
       if (arc.points.length < 2) continue;
       const fade = Math.max(0.2, arc.life / Math.max(0.01, arc.maxLife));
-      const col = Phaser.Display.Color.HexStringToColor(arc.color).color;
+      const col = this.parseHex(arc.color);
       g.lineStyle(6, col, 0.35 * fade);
       g.beginPath();
       g.moveTo(arc.points[0].x, arc.points[0].y);
@@ -813,7 +875,7 @@ export class BreakOsScene extends Phaser.Scene {
 
     // Projectiles (file weapons + all 18 character abilities)
     for (const pr of snap.projectiles) {
-      const col = Phaser.Display.Color.HexStringToColor(pr.color).color;
+      const col = this.parseHex(pr.color);
       if (pr.kind === 'SONIC_WAVE' || pr.kind === 'HOMING_SONIC' || pr.kind === 'MEDIA_PULSE' || pr.kind === 'SOUND_WAVE' || pr.kind === 'SPACE_BURST') {
         g.lineStyle(3.5, col, 0.95);
         g.strokeCircle(pr.x, pr.y, pr.radius);
@@ -926,7 +988,7 @@ export class BreakOsScene extends Phaser.Scene {
     for (const sh of this.shards) {
       if (!sh.active) continue;
       const alpha = Math.max(0, sh.life / sh.maxLife);
-      const col = Phaser.Display.Color.HexStringToColor(sh.color).color;
+      const col = this.parseHex(sh.color);
       g.fillStyle(col, alpha);
       const c = Math.cos(sh.rot) * sh.size;
       const s = Math.sin(sh.rot) * sh.size;
@@ -936,16 +998,30 @@ export class BreakOsScene extends Phaser.Scene {
     // Shock rings
     for (const r of this.rings) {
       const alpha = Math.max(0, r.life / r.maxLife);
-      const col = Phaser.Display.Color.HexStringToColor(r.color).color;
+      const col = this.parseHex(r.color);
       g.lineStyle(3.5 * alpha + 1, col, alpha);
       g.strokeCircle(r.x, r.y, r.r);
     }
 
-    // Subtle aim reticle for local player
+    // Subtle aim reticle (with lock-on ring when touch auto-aim is active)
     const me = snap.players.find((p) => p.id === this.localPlayerId);
     if (me && me.alive && !me.ragdollLimbs) {
-      g.lineStyle(1.5, 0xf97316, 0.72);
-      g.strokeCircle(this.aimX, this.aimY, 10);
+      if (this.autoAimLocked) {
+        const pulse = 20 + Math.sin(this.time.now * 0.015) * 4;
+        g.lineStyle(1.5, 0xfef08a, 0.35);
+        g.beginPath();
+        g.moveTo(me.x, me.y);
+        g.lineTo(this.aimX, this.aimY);
+        g.strokePath();
+
+        g.lineStyle(2.5, 0xfacc15, 0.9);
+        g.strokeCircle(this.aimX, this.aimY, pulse);
+        g.lineStyle(1.8, 0xef4444, 0.92);
+        g.strokeCircle(this.aimX, this.aimY, 12);
+      } else {
+        g.lineStyle(1.5, 0xf97316, 0.72);
+        g.strokeCircle(this.aimX, this.aimY, 10);
+      }
       g.beginPath();
       g.moveTo(this.aimX - 15, this.aimY);
       g.lineTo(this.aimX - 5, this.aimY);
@@ -1033,7 +1109,7 @@ export class BreakOsScene extends Phaser.Scene {
     putLabel: (x: number, y: number, txt: string, color?: string, size?: string, bg?: string) => void
   ) {
     const meta = APP_META[w.appType];
-    const accent = Phaser.Display.Color.HexStringToColor(meta.color).color;
+    const accent = this.parseHex(meta.color);
     const hpRatio = w.hp / w.maxHp;
     const vibX = (w.vibrateTimer ?? 0) > 0 ? Math.sin(elapsed * 55) * 2.5 : 0;
     const vibY = (w.vibrateTimer ?? 0) > 0 ? Math.cos(elapsed * 48) * 1.8 : 0;
@@ -1111,23 +1187,35 @@ export class BreakOsScene extends Phaser.Scene {
     p: PlayerSnapshot,
     putLabel: (x: number, y: number, txt: string, color?: string, size?: string, bg?: string) => void
   ) {
-    const col = Phaser.Display.Color.HexStringToColor(p.color).color;
+    const col = this.parseHex(p.color);
     const trimHex = p.trimColor || '#FFFFFF';
-    const trimCol = Phaser.Display.Color.HexStringToColor(trimHex).color;
+    const trimCol = this.parseHex(trimHex);
     const variant = p.colorVariant ?? 1;
     const pTag = variant >= 2 ? ` [${variant}P]` : '';
     const isLocal = p.id === this.localPlayerId;
+    const isDark = this.getLuminance(col) < 105;
+    const outlineCol = isDark ? 0xf8fafc : isLocal ? 0xfef08a : 0x0f172a;
+    const bodyFillCol = isDark && isLocal ? 0x334155 : col;
+    const hpBarCol = p.hp <= 35 ? 0xef4444 : isLocal ? 0x22c55e : isDark ? 0xe2e8f0 : col;
     const flicker = p.invulnTimer > 0 && Math.floor(p.invulnTimer * 16) % 2 === 0;
-    const stealthMult = p.stealthActive ? (isLocal ? 0.42 : 0.14) : 1;
-    const alpha = (p.alive ? (flicker ? 0.55 : 1) : 0.42) * stealthMult;
+    const stealthMult = p.stealthActive ? (isLocal ? 0.52 : 0.14) : 1;
+    const alpha = (p.alive ? (flicker ? 0.6 : 1) : 0.42) * stealthMult;
 
     if (p.ragdollLimbs) {
-      // Render real Matter.js 6-part Ragdoll limbs!
+      if (isLocal && p.alive) {
+        g.fillStyle(0xfef08a, 0.14);
+        g.fillCircle(p.x, p.y, 38);
+        g.lineStyle(2, 0xfacc15, 0.65);
+        g.strokeCircle(p.x, p.y, 38);
+      }
+      // Render real Matter.js 6-part Ragdoll limbs with bright contrast outline
       for (const limb of p.ragdollLimbs) {
         if (limb.kind === 'head') {
-          g.fillStyle(0x0f172a, alpha);
-          g.fillCircle(limb.x, limb.y, 10);
-          g.lineStyle(3.2, col, alpha);
+          g.fillStyle(isDark ? 0x1e293b : 0x0f172a, alpha);
+          g.fillCircle(limb.x, limb.y, 10.5);
+          g.lineStyle(3.2, outlineCol, alpha * (isDark ? 0.9 : 0.55));
+          g.strokeCircle(limb.x, limb.y, 12.2);
+          g.lineStyle(3.2, bodyFillCol, alpha);
           g.strokeCircle(limb.x, limb.y, 10);
           if (variant >= 2) {
             g.lineStyle(2.4, trimCol, alpha);
@@ -1137,10 +1225,14 @@ export class BreakOsScene extends Phaser.Scene {
             g.strokePath();
           }
         } else {
-          this.drawRotatedRect(g, limb.x, limb.y, limb.w, limb.h, limb.angle, col, alpha, variant >= 2 ? trimCol : 0x0f172a);
+          this.drawRotatedRect(g, limb.x, limb.y, limb.w, limb.h, limb.angle, bodyFillCol, alpha, variant >= 2 ? trimCol : outlineCol);
         }
       }
-      putLabel(p.x, p.y - 36, p.alive ? `${p.name}${pTag}` : `${p.name} (${p.respawnTimer.toFixed(0)}秒)`, p.color, '11px', 'rgba(15,23,42,0.75)');
+      if (isLocal) {
+        g.fillStyle(0xfacc15, 0.95);
+        g.fillTriangle(p.x - 6, p.y - 54, p.x + 6, p.y - 54, p.x, p.y - 46);
+      }
+      putLabel(p.x, p.y - 36, p.alive ? `${isLocal ? '自分 · ' : ''}${p.name}${pTag}` : `${p.name} (${p.respawnTimer.toFixed(0)}秒)`, isLocal ? '#FEF08A' : isDark ? '#F8FAFC' : p.color, '11px', 'rgba(15,23,42,0.82)');
       return;
     }
 
@@ -1314,9 +1406,17 @@ export class BreakOsScene extends Phaser.Scene {
       g.strokeRoundedRect(ox - 7, oy - 12, 14, 24, 3);
     }
 
-    // Dark outline behind stickman for unmistakable contrast
+    // Local player bright spotlight halo so you NEVER lose your position
+    if (isLocal && p.alive) {
+      g.fillStyle(0xfef9c3, 0.16);
+      g.fillCircle(cx, cy - 2, 34);
+      g.lineStyle(1.8, 0xfacc15, 0.65);
+      g.strokeCircle(cx, cy - 2, 34);
+    }
+
+    // High-contrast outline behind stickman (bright rim for dark characters & local player)
     const strokeLimb = (x1: number, y1: number, x2: number, y2: number, width: number, c: number) => {
-      g.lineStyle(width + 3, 0x0f172a, alpha * 0.8);
+      g.lineStyle(width + (isDark || isLocal ? 4 : 3), outlineCol, alpha * (isDark ? 0.92 : isLocal ? 0.72 : 0.8));
       g.beginPath();
       g.moveTo(x1, y1);
       g.lineTo(x2, y2);
@@ -1330,14 +1430,14 @@ export class BreakOsScene extends Phaser.Scene {
 
     // Legs
     const legLen = p.crouching ? 16 : 22;
-    strokeLimb(hipX, hipY, hipX - Math.sin(legSwing) * 18, hipY + Math.cos(legSwing) * legLen, 4.5, col);
-    strokeLimb(hipX, hipY, hipX + Math.sin(legSwing) * 18, hipY + Math.cos(legSwing) * legLen, 4.5, col);
+    strokeLimb(hipX, hipY, hipX - Math.sin(legSwing) * 18, hipY + Math.cos(legSwing) * legLen, 4.5, bodyFillCol);
+    strokeLimb(hipX, hipY, hipX + Math.sin(legSwing) * 18, hipY + Math.cos(legSwing) * legLen, 4.5, bodyFillCol);
 
     // Torso
-    strokeLimb(hipX, hipY, shoulderX, shoulderY, 5.5, col);
+    strokeLimb(hipX, hipY, shoulderX, shoulderY, 5.5, bodyFillCol);
 
     // Left arm
-    strokeLimb(shoulderX, shoulderY, shoulderX + Math.sin(armL) * 18, shoulderY + Math.cos(armL) * 18, 4, col);
+    strokeLimb(shoulderX, shoulderY, shoulderX + Math.sin(armL) * 18, shoulderY + Math.cos(armL) * 18, 4, bodyFillCol);
 
     // Right arm (IK toward grabbed window anchor, cursor when punching/armed/charging, or swing)
     const aimLen = p.anim === 'Punch' ? 25 : 19;
@@ -1348,15 +1448,19 @@ export class BreakOsScene extends Phaser.Scene {
       ? shoulderY + Math.max(-26, Math.min(26, p.grabAnchorY - shoulderY))
       : shoulderY + Math.sin(p.aimAngle) * aimLen;
     if (p.equippedWeapon || p.anim === 'Punch' || p.anim === 'AirAttack' || p.isCharging || p.grabbedWindowId) {
-      strokeLimb(shoulderX, shoulderY, rx, ry, 4.2, col);
+      strokeLimb(shoulderX, shoulderY, rx, ry, 4.2, bodyFillCol);
     } else {
-      strokeLimb(shoulderX, shoulderY, shoulderX + Math.sin(armR) * 18, shoulderY + Math.cos(armR) * 18, 4, col);
+      strokeLimb(shoulderX, shoulderY, shoulderX + Math.sin(armR) * 18, shoulderY + Math.cos(armR) * 18, 4, bodyFillCol);
     }
 
-    // Head
-    g.fillStyle(0x0f172a, alpha);
+    // Head with crisp contrast rim
+    if (isDark || isLocal) {
+      g.lineStyle(2.8, outlineCol, alpha * 0.92);
+      g.strokeCircle(headX, headY, 12.8);
+    }
+    g.fillStyle(isDark ? 0x1e293b : 0x0f172a, alpha);
     g.fillCircle(headX, headY, 10.5);
-    g.lineStyle(3.8, col, alpha);
+    g.lineStyle(3.8, bodyFillCol, alpha);
     g.strokeCircle(headX, headY, 10.5);
 
     // 2P / 3P / 4P Color Variant Headband & Scarf Tail
@@ -1387,7 +1491,7 @@ export class BreakOsScene extends Phaser.Scene {
     // Equipped weapon visual in hand
     if (p.equippedWeapon) {
       const def = WEAPON_DEFS[p.equippedWeapon];
-      const wCol = Phaser.Display.Color.HexStringToColor(def.color).color;
+      const wCol = this.parseHex(def.color);
       if (p.equippedWeapon === 'TXT' || p.equippedWeapon === 'OVERCLOCK_BLADE') {
         const bx = rx + Math.cos(p.aimAngle) * 24;
         const by = ry + Math.sin(p.aimAngle) * 24;
@@ -1406,13 +1510,25 @@ export class BreakOsScene extends Phaser.Scene {
       }
     }
 
-    // Overhead name & HP bar
-    const barW = 44;
-    const barY = headY - 21;
-    g.fillStyle(0x0f172a, 0.85);
-    g.fillRect(cx - barW / 2, barY, barW, 5);
-    g.fillStyle(p.hp > 35 ? col : 0xef4444, 1);
-    g.fillRect(cx - barW / 2, barY, barW * (p.hp / p.maxHp), 5);
-    putLabel(cx, barY - 10, isLocal ? `自分 · ${p.name}${pTag}` : `${p.name}${pTag}`, isLocal ? '#F8FAFC' : '#CBD5E1', '10px');
+    // Overhead name, HP bar & bright local pointer chevron
+    const barW = 48;
+    const barY = headY - 22;
+    g.fillStyle(0x0f172a, 0.9);
+    g.fillRect(cx - barW / 2 - 1, barY - 1, barW + 2, 7);
+    g.fillStyle(hpBarCol, 1);
+    g.fillRect(cx - barW / 2, barY, barW * Math.max(0, p.hp / p.maxHp), 5);
+    if (isLocal) {
+      const bobArrow = Math.sin(t * 7) * 2.5;
+      g.fillStyle(0xfacc15, 0.98);
+      g.fillTriangle(cx - 6, barY - 27 + bobArrow, cx + 6, barY - 27 + bobArrow, cx, barY - 19 + bobArrow);
+    }
+    putLabel(
+      cx,
+      barY - 11,
+      isLocal ? `自分 · ${p.name}${pTag}` : `${p.name}${pTag}`,
+      isLocal ? '#FEF08A' : isDark ? '#F8FAFC' : '#E2E8F0',
+      isLocal ? '11px' : '10px',
+      isLocal ? 'rgba(15,23,42,0.82)' : undefined
+    );
   }
 }

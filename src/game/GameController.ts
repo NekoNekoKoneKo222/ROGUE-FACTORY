@@ -27,8 +27,6 @@ export interface ControllerCallbacks {
   onSnapshot: (snap: GameSnapshot) => void;
   onNotify: (item: NotificationItem) => void;
   onRoomState: (room: RoomState | null) => void;
-  onOpenNearestApp: (win: WindowSnapshot) => void;
-  onToggleInventory: () => void;
   onToggleMenu: () => void;
   onPing: (ping: number) => void;
   onConnectionStatus: (connected: boolean) => void;
@@ -38,7 +36,9 @@ export class GameController {
   private game: Phaser.Game | null = null;
   private scene: BreakOsScene | null = null;
   private localSim: SimulationEngine | null = null;
-  private localTimer: number | null = null;
+  private localRafId: number | null = null;
+  private localLastTs = 0;
+  private localAccum = 0;
   private socket: Socket | null = null;
   private isOnline = false;
   public localPlayerId = 'local_p1';
@@ -47,8 +47,14 @@ export class GameController {
   private latestSnapshot: GameSnapshot | null = null;
   private pingTimer: number | null = null;
   private container: HTMLElement | null = null;
+  private cachedCanvasRect: DOMRect | null = null;
+  private lastHudPushAt = 0;
+  private lastHudPhase = '';
   private quality: GraphicsQuality = 'HIGH';
   private theme: WallpaperTheme = 'GRAPHITE';
+  private touchAutoAimActive = false;
+  private touchAttackManual = false;
+  private touchManualAngle = 0;
 
   private input: PlayerInput = {
     left: false,
@@ -81,6 +87,9 @@ export class GameController {
   private boundTouchAim = (e: TouchEvent) => this.handleTouchAim(e);
   private boundContextMenu = (e: MouseEvent) => e.preventDefault();
   private boundGesture = (e: Event) => e.preventDefault();
+  private boundInvalidateRect = () => {
+    this.cachedCanvasRect = null;
+  };
   private lastTouchEndTime = 0;
   private boundDoubleTapGuard = (e: TouchEvent) => {
     const target = e.target as HTMLElement | null;
@@ -131,7 +140,7 @@ export class GameController {
       fps: { target: 60 },
       scene: [scene],
       render: {
-        antialias: true,
+        antialias: !(typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches),
         powerPreference: 'high-performance',
       },
     });
@@ -147,6 +156,8 @@ export class GameController {
     document.addEventListener('touchend', this.boundDoubleTapGuard, { passive: false });
     document.addEventListener('gesturestart', this.boundGesture, { passive: false });
     document.addEventListener('gesturechange', this.boundGesture, { passive: false });
+    window.addEventListener('resize', this.boundInvalidateRect, { passive: true });
+    window.addEventListener('scroll', this.boundInvalidateRect, { passive: true });
 
     if (this.latestSnapshot) {
       scene.pushSnapshot(this.latestSnapshot);
@@ -157,9 +168,12 @@ export class GameController {
     window.removeEventListener('keydown', this.boundKeyDown);
     window.removeEventListener('keyup', this.boundKeyUp);
     window.removeEventListener('mouseup', this.boundMouseUp);
+    window.removeEventListener('resize', this.boundInvalidateRect);
+    window.removeEventListener('scroll', this.boundInvalidateRect);
     document.removeEventListener('touchend', this.boundDoubleTapGuard);
     document.removeEventListener('gesturestart', this.boundGesture);
     document.removeEventListener('gesturechange', this.boundGesture);
+    this.cachedCanvasRect = null;
     if (this.container) {
       this.container.removeEventListener('mousemove', this.boundMouseMove);
       this.container.removeEventListener('mousedown', this.boundMouseDown);
@@ -257,26 +271,55 @@ export class GameController {
     this.callbacks.onSnapshot(firstSnap);
 
     let tickCount = 0;
-    this.localTimer = window.setInterval(() => {
+    this.localLastTs = performance.now();
+    this.localAccum = 0;
+    const stepLoop = (ts: number) => {
       if (!this.localSim) return;
-      this.localSim.setPlayerInput(this.localPlayerId, this.input);
-      this.resetOneShot();
-      this.localSim.step(FIXED_DT);
-      tickCount += 1;
-      const snap = this.localSim.getSnapshot();
-      this.latestSnapshot = snap;
-      this.scene?.pushSnapshot(snap);
-      if (tickCount % 3 === 0 || snap.phase === 'FINISHED') {
-        this.callbacks.onSnapshot(snap);
+      const elapsed = Math.min(0.05, Math.max(0, (ts - this.localLastTs) / 1000));
+      this.localLastTs = ts;
+      this.localAccum += elapsed;
+
+      let steps = 0;
+      while (this.localAccum >= FIXED_DT && steps < 2) {
+        if (this.touchAutoAimActive) this.applyAutoAim();
+        else if (this.touchAttackManual) this.applyManualStickAim();
+        this.localSim.setPlayerInput(this.localPlayerId, this.input);
+        this.resetOneShot();
+        this.localSim.step(FIXED_DT);
+        this.localAccum -= FIXED_DT;
+        tickCount += 1;
+        steps += 1;
       }
-    }, Math.round(FIXED_DT * 1000));
+
+      if (steps > 0) {
+        const snap = this.localSim.getSnapshot(false);
+        this.latestSnapshot = snap;
+        this.scene?.pushSnapshot(snap);
+        if (tickCount % 3 === 0 || snap.phase === 'FINISHED') {
+          this.pushHudSnapshot(snap);
+        }
+      }
+
+      this.localRafId = window.requestAnimationFrame(stepLoop);
+    };
+    this.localRafId = window.requestAnimationFrame(stepLoop);
+  }
+
+  private pushHudSnapshot(snap: GameSnapshot) {
+    const now = performance.now();
+    if (snap.phase !== this.lastHudPhase || snap.phase === 'FINISHED' || now - this.lastHudPushAt >= 100) {
+      this.lastHudPhase = snap.phase;
+      this.lastHudPushAt = now;
+      this.callbacks.onSnapshot(snap);
+    }
   }
 
   public stopLocal() {
-    if (this.localTimer !== null) {
-      window.clearInterval(this.localTimer);
-      this.localTimer = null;
+    if (this.localRafId !== null) {
+      window.cancelAnimationFrame(this.localRafId);
+      this.localRafId = null;
     }
+    this.localAccum = 0;
     if (this.localSim) {
       this.localSim.destroy();
       this.localSim = null;
@@ -304,8 +347,10 @@ export class GameController {
     });
     sock.on('game:snapshot', (snap: GameSnapshot) => {
       this.latestSnapshot = snap;
+      if (this.touchAutoAimActive) this.applyAutoAim();
+      else if (this.touchAttackManual) this.applyManualStickAim();
       this.scene?.pushSnapshot(snap);
-      this.callbacks.onSnapshot(snap);
+      this.pushHudSnapshot(snap);
     });
     sock.on('game:notify', (item: NotificationItem) => {
       this.callbacks.onNotify(item);
@@ -374,6 +419,13 @@ export class GameController {
     }
   }
 
+  private flushOnlineInput() {
+    if (this.isOnline && this.socket?.connected) {
+      this.socket.emit('game:input', this.input);
+      this.resetOneShot();
+    }
+  }
+
   public setTouchMove(dir: 'left' | 'right' | 'crouch', active: boolean) {
     soundFX.unlock();
     this.input[dir] = active;
@@ -381,28 +433,133 @@ export class GameController {
 
   public setTouchJump(active: boolean) {
     soundFX.unlock();
-    if (active && !this.input.jump) this.input.jumpPressed = true;
+    if (active && !this.input.jump) {
+      this.input.jumpPressed = true;
+      this.input.jump = active;
+      this.flushOnlineInput();
+      return;
+    }
     this.input.jump = active;
   }
 
-  public setTouchAttack(active: boolean) {
+  private findAutoAimTarget(): { x: number; y: number } | null {
+    const snap = this.latestSnapshot;
+    if (!snap) return null;
+    const me = snap.players.find((p) => p.id === this.localPlayerId);
+    if (!me) return null;
+
+    let best: { x: number; y: number } | null = null;
+    let bestDistSq = Infinity;
+
+    for (const p of snap.players) {
+      if (p.id === this.localPlayerId || !p.alive) continue;
+      if (snap.mode === 'SYSTEM_CAPTURE' && p.team === me.team) continue;
+      const dx = p.x - me.x;
+      const dy = p.y - me.y;
+      const dSq = dx * dx + dy * dy;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        best = { x: p.x, y: p.y };
+      }
+    }
+
+    for (const v of snap.viruses) {
+      if (v.hp <= 0) continue;
+      const dx = v.x - me.x;
+      const dy = v.y - me.y;
+      const dSq = dx * dx + dy * dy;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        best = { x: v.x, y: v.y };
+      }
+    }
+
+    if (!best && snap.cursorBoss.active) {
+      best = { x: snap.cursorBoss.x, y: snap.cursorBoss.y };
+    }
+
+    return best;
+  }
+
+  private applyAutoAim() {
+    const snap = this.latestSnapshot;
+    if (!snap) return;
+    const me = snap.players.find((p) => p.id === this.localPlayerId);
+    if (!me) return;
+    const target = this.findAutoAimTarget();
+    if (target) {
+      this.input.aimAngle = Math.atan2(target.y - me.y, target.x - me.x);
+      this.scene?.setAimWorld(target.x, target.y, true);
+    } else {
+      const dir = me.facing >= 0 ? 1 : -1;
+      this.input.aimAngle = dir > 0 ? 0 : Math.PI;
+      this.scene?.setAimWorld(me.x + dir * 130, me.y, false);
+    }
+  }
+
+  private applyManualStickAim() {
+    const snap = this.latestSnapshot;
+    if (!snap) return;
+    const me = snap.players.find((p) => p.id === this.localPlayerId);
+    this.input.aimAngle = this.touchManualAngle;
+    if (me) {
+      this.scene?.setAimWorld(
+        me.x + Math.cos(this.touchManualAngle) * 145,
+        me.y + Math.sin(this.touchManualAngle) * 145,
+        false
+      );
+    }
+  }
+
+  public setTouchAttackStick(state: { active: boolean; autoAim: boolean; dx: number; dy: number }) {
     soundFX.unlock();
-    if (active) {
+    if (!state.active) {
+      this.touchAutoAimActive = false;
+      this.touchAttackManual = false;
+      this.input.attackHeld = false;
+      this.scene?.setAimWorld(
+        this.latestSnapshot?.players.find((p) => p.id === this.localPlayerId)?.x ?? WORLD_WIDTH / 2,
+        this.latestSnapshot?.players.find((p) => p.id === this.localPlayerId)?.y ?? WORLD_HEIGHT / 2,
+        false
+      );
+      return;
+    }
+
+    const wasHeld = this.input.attackHeld;
+    if (state.autoAim) {
+      this.touchAutoAimActive = true;
+      this.touchAttackManual = false;
+      this.applyAutoAim();
+    } else {
+      this.touchAutoAimActive = false;
+      this.touchAttackManual = true;
+      this.touchManualAngle = Math.atan2(state.dy, state.dx);
+      this.applyManualStickAim();
+    }
+
+    if (!wasHeld) {
       this.input.attackPressed = true;
       this.input.attackHeld = true;
-    } else {
-      this.input.attackHeld = false;
+      this.flushOnlineInput();
+      return;
     }
+    this.input.attackHeld = true;
+  }
+
+  public setTouchAttack(active: boolean) {
+    this.setTouchAttackStick({ active, autoAim: true, dx: 0, dy: 0 });
   }
 
   public setTouchCharge(active: boolean) {
     soundFX.unlock();
     if (active) {
+      if (!this.touchAttackManual) this.applyAutoAim();
       this.input.shiftHeld = true;
       this.input.chargeHeld = true;
     } else {
       this.input.shiftHeld = false;
       if (this.input.chargeHeld) {
+        if (!this.touchAttackManual) this.applyAutoAim();
         this.input.chargeHeld = false;
         this.input.chargeReleased = true;
       }
@@ -410,7 +567,7 @@ export class GameController {
   }
 
   public triggerTouchOneShot(
-    action: 'grab' | 'throw' | 'kick' | 'special' | 'dash' | 'possess' | 'switchClone' | 'cycleWeapon' | 'openApp'
+    action: 'grab' | 'throw' | 'kick' | 'special' | 'dash' | 'switchClone' | 'cycleWeapon'
   ) {
     soundFX.unlock();
     switch (action) {
@@ -418,33 +575,29 @@ export class GameController {
         this.input.grabPressed = true;
         break;
       case 'throw':
+        if (!this.touchAttackManual) this.applyAutoAim();
         this.input.throwPressed = true;
         break;
       case 'kick':
+        if (!this.touchAttackManual) this.applyAutoAim();
         this.input.kickPressed = true;
         break;
       case 'special':
+        if (!this.touchAttackManual) this.applyAutoAim();
         this.input.specialPressed = true;
+        this.flushOnlineInput();
         break;
       case 'dash':
         this.input.dashPressed = true;
-        break;
-      case 'possess':
-        this.input.possessPressed = true;
+        this.flushOnlineInput();
         break;
       case 'switchClone':
         this.input.switchClonePressed = true;
+        this.flushOnlineInput();
         break;
       case 'cycleWeapon':
         this.cycleWeapon();
         break;
-      case 'openApp': {
-        this.input.interactPressed = true;
-        const nearest = this.findNearestWindow();
-        if (nearest) this.callbacks.onOpenNearestApp(nearest);
-        else this.callbacks.onToggleInventory();
-        break;
-      }
     }
   }
 
@@ -479,33 +632,6 @@ export class GameController {
     }
   }
 
-  public async sendAppCommand(cmd: AppCommand): Promise<CommandResult> {
-    if (cmd.kind === 'MEDIA_TOGGLE') {
-      soundFX.setMusicPlaying(cmd.playing);
-    }
-    if (this.isOnline && this.socket?.connected) {
-      return new Promise((resolve) => {
-        this.socket!.emit('game:app_cmd', cmd, (res: CommandResult) => resolve(res));
-      });
-    }
-    if (this.localSim) {
-      return this.localSim.executeAppCommand(this.localPlayerId, cmd);
-    }
-    return { ok: false, message: 'No active match' };
-  }
-
-  public async getProcesses(): Promise<ProcessEntry[]> {
-    if (this.isOnline && this.socket?.connected) {
-      return new Promise((resolve) => {
-        this.socket!.emit('game:list_processes', (res: ProcessEntry[]) => resolve(res));
-      });
-    }
-    if (this.localSim) {
-      return this.localSim.getPlayerProcesses(this.localPlayerId);
-    }
-    return [];
-  }
-
   private isTypingTarget(el: EventTarget | null): boolean {
     if (!el || !(el instanceof HTMLElement)) return false;
     const tag = el.tagName;
@@ -535,8 +661,6 @@ export class GameController {
       e.preventDefault();
       if (this.latestSnapshot?.phase === 'PLAYING') {
         this.cycleWeapon();
-      } else {
-        this.callbacks.onToggleInventory();
       }
       return;
     }
@@ -577,22 +701,15 @@ export class GameController {
       case 'KeyK':
         this.input.kickPressed = true;
         break;
-      case 'KeyV':
-        this.input.possessPressed = true;
-        break;
       case 'KeyC':
         this.input.switchClonePressed = true;
         break;
       case 'KeyR':
         this.input.specialPressed = true;
         break;
-      case 'KeyE': {
-        this.input.interactPressed = true;
-        // Open nearest interactive OS window app!
-        const nearest = this.findNearestWindow();
-        if (nearest) this.callbacks.onOpenNearestApp(nearest);
+      case 'KeyE':
+        this.input.grabPressed = true;
         break;
-      }
     }
   }
 
@@ -644,9 +761,12 @@ export class GameController {
   }
 
   private toWorldCoords(e: { clientX: number; clientY: number }): { x: number; y: number } {
-    const canvas = this.container?.querySelector('canvas');
-    if (!canvas) return { x: WORLD_WIDTH / 2, y: WORLD_HEIGHT / 2 };
-    const rect = canvas.getBoundingClientRect();
+    if (!this.cachedCanvasRect) {
+      const canvas = this.container?.querySelector('canvas');
+      if (!canvas) return { x: WORLD_WIDTH / 2, y: WORLD_HEIGHT / 2 };
+      this.cachedCanvasRect = canvas.getBoundingClientRect();
+    }
+    const rect = this.cachedCanvasRect;
     return {
       x: ((e.clientX - rect.left) / Math.max(1, rect.width)) * WORLD_WIDTH,
       y: ((e.clientY - rect.top) / Math.max(1, rect.height)) * WORLD_HEIGHT,
@@ -655,7 +775,10 @@ export class GameController {
 
   private handleTouchAim(e: TouchEvent) {
     if (e.touches.length === 0) return;
-    soundFX.unlock();
+    if (e.type === 'touchstart') {
+      this.cachedCanvasRect = null;
+      soundFX.unlock();
+    }
     const touch = e.touches[0];
     const pt = this.toWorldCoords({ clientX: touch.clientX, clientY: touch.clientY });
     this.scene?.setAimWorld(pt.x, pt.y);

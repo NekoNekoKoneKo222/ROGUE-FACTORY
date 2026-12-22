@@ -54,7 +54,7 @@ export function TitleScreen({
             BREAKER
           </h1>
           <p className="text-sm sm:text-base text-slate-300 max-w-md leading-relaxed">
-            ウィンドウを掴んで投げつけ、ファイルを武器へ合成し、アプリを駆使して戦う仮想OS物理アクション対戦。CPU戦から最大8人のオンライン対戦まで対応。
+            ウィンドウを掴んで投げ、蹴り、登り、キャラクター固有能力と拾ったファイル武器で戦う高速2D物理対戦。CPU戦から最大8人のオンライン対戦まで対応。
           </p>
 
           <div className="flex flex-wrap gap-3 pt-1">
@@ -195,8 +195,8 @@ export function TitleScreen({
           <div className="pt-3 border-t border-slate-800 space-y-1.5 text-[11px] font-mono text-slate-300">
             <div className="flex justify-between"><span>移動・2段ジャンプ・降りる</span><span className="text-slate-400">A D · W/Space · S</span></div>
             <div className="flex justify-between"><span>通常攻撃 / 特殊 / チャージ</span><span className="text-slate-400">左 · R · Shift+左</span></div>
-            <div className="flex justify-between"><span>窓掴み・投げる・蹴り・入場</span><span className="text-slate-400">右 · F · K · V</span></div>
-            <div className="flex justify-between"><span>回避・武器切替・アプリ・設定</span><span className="text-slate-400">Q · Tab · E · Esc</span></div>
+            <div className="flex justify-between"><span>窓掴み・投げる・蹴り・登る</span><span className="text-slate-400">E/右 · F · K · W</span></div>
+            <div className="flex justify-between"><span>回避・武器切替・掴み・設定</span><span className="text-slate-400">Q · Tab · E · Esc</span></div>
           </div>
         </div>
       </div>

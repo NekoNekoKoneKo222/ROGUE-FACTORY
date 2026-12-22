@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AbilityHUD } from './components/AbilityHUD';
-import { AppWindows } from './components/AppWindows';
 import { LobbyScreen } from './components/LobbyScreen';
 import { ResultModal } from './components/ResultModal';
 import { SettingsModal } from './components/SettingsModal';
@@ -9,10 +8,8 @@ import { TouchControls } from './components/TouchControls';
 import { GameController } from './game/GameController';
 import { soundFX } from './game/SoundFX';
 import { DEFAULT_CHARACTER_ID, isValidCharacterId, resolveCharacterColors } from './shared/characters/CharacterRegistry';
-import { APP_META, PLAYER_COLORS, WEAPON_DEFS } from './shared/constants';
+import { PLAYER_COLORS, WEAPON_DEFS } from './shared/constants';
 import {
-  AppCommand,
-  AppType,
   CharacterId,
   CpuDifficulty,
   GameMode,
@@ -20,23 +17,18 @@ import {
   GraphicsQuality,
   MapId,
   NotificationItem,
-  ProcessEntry,
   RoomState,
   WallpaperTheme,
-  WindowSnapshot,
 } from './shared/types';
 import {
-  Bell,
   Volume2,
   VolumeX,
   Settings,
-  Power,
-  Grid,
   AlertTriangle,
-  Backpack,
   LogOut,
   Play,
   Gamepad2,
+  Menu,
 } from 'lucide-react';
 
 type Screen = 'TITLE' | 'LOBBY' | 'PLAYING';
@@ -93,10 +85,6 @@ export default function App() {
 
   // 実行時状態
   const [snapshot, setSnapshot] = useState<GameSnapshot | null>(null);
-  const [activeApp, setActiveApp] = useState<AppType | null>(null);
-  const [linkedWindow, setLinkedWindow] = useState<WindowSnapshot | null>(null);
-  const [startMenuOpen, setStartMenuOpen] = useState(false);
-  const [notifOpen, setNotifOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [showSettings, setShowSettings] = useState(false);
   const [pauseMenuOpen, setPauseMenuOpen] = useState(false);
@@ -113,15 +101,9 @@ export default function App() {
       return false;
     }
   });
-  const [clock, setClock] = useState(() => new Date().toTimeString().slice(0, 5));
 
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<GameController | null>(null);
-
-  useEffect(() => {
-    const id = window.setInterval(() => setClock(new Date().toTimeString().slice(0, 5)), 15_000);
-    return () => window.clearInterval(id);
-  }, []);
 
   useEffect(() => {
     soundFX.volume = volume;
@@ -149,7 +131,7 @@ export default function App() {
         }
       },
       onNotify: (item) => {
-        setNotifications((prev) => [item, ...prev].slice(0, 18));
+        setNotifications((prev) => [item, ...prev].slice(0, 5));
       },
       onRoomState: (r) => {
         setRoom(r);
@@ -163,18 +145,7 @@ export default function App() {
           }
         }
       },
-      onOpenNearestApp: (win) => {
-        setLinkedWindow(win);
-        setActiveApp(win.appType);
-        setStartMenuOpen(false);
-      },
-      onToggleInventory: () => {
-        setActiveApp((prev) => (prev === 'EXPLORER' ? null : 'EXPLORER'));
-        setStartMenuOpen(false);
-      },
       onToggleMenu: () => {
-        setStartMenuOpen(false);
-        setNotifOpen(false);
         setPauseMenuOpen((p) => !p);
       },
       onPing: setPing,
@@ -211,9 +182,8 @@ export default function App() {
     (overrideMode?: GameMode) => {
       const m = overrideMode ?? mode;
       setIsOnline(false);
-      setActiveApp(null);
       setPauseMenuOpen(false);
-      setStartMenuOpen(false);
+      setNotifications([]);
       setScreen('PLAYING');
       setTimeout(() => {
         const pal = resolveCharacterColors(characterId, colorVariant);
@@ -232,22 +202,12 @@ export default function App() {
     [mode, mapId, playerName, characterId, colorVariant, cpuFill, cpuCount, cpuDifficulty]
   );
 
-  const handleCommand = useCallback(async (cmd: AppCommand) => {
-    return (await controllerRef.current?.sendAppCommand(cmd)) ?? { ok: false, message: 'コントローラーに接続できません' };
-  }, []);
-
-  const handleFetchProcesses = useCallback(async (): Promise<ProcessEntry[]> => {
-    return (await controllerRef.current?.getProcesses()) ?? [];
-  }, []);
-
   const handleExitToTitle = useCallback(() => {
     controllerRef.current?.stopLocal();
     if (isOnline) controllerRef.current?.leaveOnlineRoom();
     setSnapshot(null);
-    setActiveApp(null);
     setPauseMenuOpen(false);
-    setStartMenuOpen(false);
-    setNotifOpen(false);
+    setNotifications([]);
     setIsOnline(false);
     setRoom(null);
     setScreen('TITLE');
@@ -366,24 +326,24 @@ export default function App() {
           {/* Phaser 対戦キャンバス */}
           <div ref={canvasWrapRef} className="relative flex-1 w-full overflow-hidden bg-[#131924] touch-game-area" />
 
-          {/* 上部 HUD */}
+          {/* 上部 戦闘HUD */}
           {snapshot && (
-            <div className="pointer-events-none absolute top-0 inset-x-0 z-20 flex items-center justify-between gap-4 px-3 py-2 bg-gradient-to-b from-[#0B111C]/90 via-[#0B111C]/65 to-transparent">
-              {/* 左: HP / EN / 装備 */}
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-36 space-y-1">
+            <div className="pointer-events-none absolute top-0 inset-x-0 z-20 flex items-center justify-between gap-2 px-3 py-2 bg-gradient-to-b from-[#0B111C]/90 via-[#0B111C]/60 to-transparent">
+              {/* 左: HP / EN / 装備武器 & クールダウン */}
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-36 sm:w-44 space-y-1">
                   <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
-                    <span className="font-bold" style={{ color: me?.color || '#F8FAFC' }}>
-                      HP {me?.hp ?? 0}/{me?.maxHp ?? 100}
+                    <span className="font-bold truncate" style={{ color: me?.color || '#F8FAFC' }}>
+                      {me?.characterId ?? ''} HP {me?.hp ?? 0}/{me?.maxHp ?? 100}
                     </span>
-                    <span className="text-sky-300">EN {me?.energy ?? 0}</span>
+                    <span className="text-sky-300 shrink-0 ml-1">EN {me?.energy ?? 0}</span>
                   </div>
-                  <div className="h-2 w-full bg-slate-900/90 rounded overflow-hidden border border-slate-700">
+                  <div className="h-2.5 w-full bg-slate-900/90 rounded overflow-hidden border border-slate-600">
                     <div
                       className="h-full transition-[width] duration-100"
                       style={{
                         width: `${me ? (me.hp / me.maxHp) * 100 : 0}%`,
-                        backgroundColor: (me?.hp ?? 0) > 35 ? me?.color || '#3B82F6' : '#EF4444',
+                        backgroundColor: (me?.hp ?? 0) > 35 ? '#22C55E' : '#EF4444',
                       }}
                     />
                   </div>
@@ -391,40 +351,105 @@ export default function App() {
 
                 <div className="hidden sm:flex items-center gap-2 px-2.5 py-1 bg-[#0F172A]/85 border border-slate-700 rounded text-xs font-mono">
                   <span style={{ color: equippedDef?.color || '#CBD5E1' }}>
-                    {equippedDef ? `${equippedDef.ext} ${equippedDef.name}` : '素手'}
+                    {equippedDef ? `${equippedDef.ext} ${equippedDef.name}` : '固有能力'}
                   </span>
                   {me && me.specialCooldown > 0 && (
-                    <span className="text-orange-400 tabular-nums">R:{me.specialCooldown.toFixed(1)}秒</span>
+                    <span className="text-orange-400 tabular-nums">R:{me.specialCooldown.toFixed(1)}s</span>
                   )}
                   {me && me.dashCooldown > 0 && (
-                    <span className="text-slate-400 tabular-nums">Q:{me.dashCooldown.toFixed(1)}秒</span>
+                    <span className="text-slate-400 tabular-nums">Q:{me.dashCooldown.toFixed(1)}s</span>
                   )}
                 </div>
               </div>
 
               {/* 中央: タイマー・スコア */}
-              <div className="flex items-center gap-3 font-mono text-xs tabular-nums">
+              <div className="flex items-center gap-2 font-mono text-xs tabular-nums">
                 {snapshot.mode === 'SYSTEM_CAPTURE' && (
                   <span className="text-blue-400 font-bold">青 {snapshot.teamScores[0]}</span>
                 )}
                 <span className="px-2.5 py-1 bg-[#0F172A]/90 border border-slate-700 rounded text-sm font-bold text-white">
-                  {snapshot.mode === 'TRAINING' ? 'トレーニング' : formatTimer(snapshot.timeRemaining)}
+                  {snapshot.mode === 'TRAINING' ? 'TRAINING' : formatTimer(snapshot.timeRemaining)}
                 </span>
                 {snapshot.mode === 'SYSTEM_CAPTURE' && (
                   <span className="text-orange-400 font-bold">橙 {snapshot.teamScores[1]}</span>
                 )}
                 {snapshot.mode === 'VIRUS_INVASION' && (
-                  <span className="text-emerald-400">W{snapshot.virusWave} · 残{snapshot.virusRemaining}体</span>
+                  <span className="text-emerald-400">W{snapshot.virusWave} · 残{snapshot.virusRemaining}</span>
                 )}
               </div>
 
-              {/* 右: 撃破数・通貨・Ping */}
-              <div className="flex items-center gap-3 font-mono text-xs text-slate-200 tabular-nums">
-                <span>撃破 <strong className="text-orange-400">{me?.kos ?? 0}</strong></span>
-                <span className="hidden sm:inline text-amber-300">{me?.cycles ?? 0} C</span>
-                {isOnline && <span className="text-slate-400">{ping}ms</span>}
-                {me?.buff && <span className="text-yellow-300">{me.buff.label}</span>}
+              {/* 右: KO・Ping・操作アイコン */}
+              <div className="pointer-events-auto flex items-center gap-1.5 font-mono text-xs text-slate-200 tabular-nums">
+                <span className="px-2 py-1 rounded bg-[#0F172A]/80 border border-slate-700/80">
+                  KO <strong className="text-orange-400">{me?.kos ?? 0}</strong>
+                </span>
+                {isOnline && <span className="hidden sm:inline text-slate-400 px-1">{ping}ms</span>}
+                <button
+                  type="button"
+                  onClick={() => setTouchPadEnabled((v) => !v)}
+                  className={`p-1.5 rounded cursor-pointer border ${
+                    touchPadEnabled
+                      ? 'bg-orange-500/25 text-orange-300 border-orange-500/60'
+                      : 'bg-[#0F172A]/80 border-slate-700/80 text-slate-300 hover:bg-slate-800'
+                  }`}
+                  title="タッチ操作パッド ON/OFF"
+                  aria-label="タッチ操作パッド切替"
+                >
+                  <Gamepad2 className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMuted((m) => !m)}
+                  className="p-1.5 rounded bg-[#0F172A]/80 border border-slate-700/80 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                  title="消音 / 解除"
+                  aria-label="消音切替"
+                >
+                  {muted ? <VolumeX className="w-4 h-4 text-red-400" /> : <Volume2 className="w-4 h-4" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPauseMenuOpen((v) => !v)}
+                  className="p-1.5 rounded bg-[#0F172A]/80 border border-slate-700/80 text-slate-200 hover:bg-slate-800 cursor-pointer"
+                  title="メニュー (Esc)"
+                  aria-label="メニュー"
+                >
+                  <Menu className="w-4 h-4" />
+                </button>
               </div>
+            </div>
+          )}
+
+          {/* ミニスコアボード（右上・コンパクト） */}
+          {snapshot && snapshot.phase === 'PLAYING' && snapshot.players.length > 0 && (
+            <div className="pointer-events-none hidden md:flex flex-col gap-0.5 absolute top-14 right-3 z-10 w-36 bg-[#0B111C]/70 border border-slate-700/60 rounded px-2 py-1.5 text-[10px] font-mono tabular-nums">
+              {[...snapshot.players]
+                .sort((a, b) => b.kos - a.kos || b.damageDealt - a.damageDealt)
+                .slice(0, 6)
+                .map((p) => (
+                  <div key={p.id} className="flex items-center justify-between gap-1">
+                    <span className="truncate flex items-center gap-1 text-slate-200">
+                      <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: p.color }} />
+                      <span className={p.id === localPlayerId ? 'text-yellow-300 font-bold' : ''}>
+                        {p.name}
+                      </span>
+                    </span>
+                    <span className="text-orange-300 shrink-0">{p.kos}KO</span>
+                  </div>
+                ))}
+            </div>
+          )}
+
+          {/* キルログ（左上・コンパクト） */}
+          {notifications.length > 0 && snapshot?.phase === 'PLAYING' && (
+            <div className="pointer-events-none hidden sm:flex flex-col gap-1 absolute top-14 left-3 z-10 max-w-[210px]">
+              {notifications.slice(0, 3).map((n) => (
+                <div
+                  key={n.id}
+                  className="px-2 py-0.5 rounded bg-[#0B111C]/75 border border-slate-700/60 text-[10px] font-mono text-slate-200 truncate"
+                >
+                  {n.body}
+                </div>
+              ))}
             </div>
           )}
 
@@ -439,215 +464,23 @@ export default function App() {
             </div>
           )}
 
-          {/* キャラクター固有能力 HUD（タッチ操作中は上部に控えめ表示・未表示時は下部） */}
+          {/* キャラクター固有能力 HUD（PC表示時） */}
           {me && snapshot?.phase === 'PLAYING' && !touchPadEnabled && <AbilityHUD me={me} />}
 
-          {/* iPad / タッチ端末向けバーチャル操作パッド */}
-          {me && snapshot?.phase === 'PLAYING' && touchPadEnabled && !activeApp && (
+          {/* iPad / タッチ端末向けバーチャル操作スティック */}
+          {me && snapshot?.phase === 'PLAYING' && touchPadEnabled && (
             <TouchControls
               characterId={me.characterId}
               specialCooldown={me.specialCooldown}
               dashCooldown={me.dashCooldown}
-              possessing={Boolean(me.possessingWindowId)}
               hasWeapon={Boolean(me.equippedWeapon)}
               onMove={(dir, active) => controllerRef.current?.setTouchMove(dir, active)}
               onJump={(active) => controllerRef.current?.setTouchJump(active)}
-              onAttack={(active) => controllerRef.current?.setTouchAttack(active)}
+              onAttackStick={(state) => controllerRef.current?.setTouchAttackStick(state)}
               onCharge={(active) => controllerRef.current?.setTouchCharge(active)}
               onAction={(action) => controllerRef.current?.triggerTouchOneShot(action)}
             />
           )}
-
-          {/* 操作可能なアプリウィンドウ */}
-          {activeApp && (
-            <AppWindows
-              activeApp={activeApp}
-              linkedWindow={linkedWindow}
-              me={me}
-              onClose={() => setActiveApp(null)}
-              onSelectApp={(a) => setActiveApp(a)}
-              onCommand={handleCommand}
-              onFetchProcesses={handleFetchProcesses}
-            />
-          )}
-
-          {/* スタートメニュー */}
-          {startMenuOpen && (
-            <div
-              className="pointer-events-auto absolute bottom-12 left-2 z-40 w-60 max-h-[65dvh] overflow-y-auto touch-scroll bg-[#0F172A] border border-slate-700 rounded-md shadow-2xl"
-              onMouseDown={(e) => e.stopPropagation()}
-              onTouchStart={(e) => e.stopPropagation()}
-            >
-              <div className="px-3 py-2 bg-slate-950 border-b border-slate-800 text-xs font-mono font-bold text-orange-400">
-                BREAK OS · v1.0
-              </div>
-              <div className="p-1.5 space-y-0.5">
-                {(Object.keys(APP_META) as AppType[]).map((appKey) => (
-                  <button
-                    key={appKey}
-                    type="button"
-                    onClick={() => {
-                      soundFX.playClick();
-                      setActiveApp(appKey);
-                      setLinkedWindow(null);
-                      setStartMenuOpen(false);
-                    }}
-                    className="w-full flex items-center gap-2.5 px-2.5 py-2 text-xs text-slate-200 hover:bg-slate-800 rounded text-left cursor-pointer"
-                  >
-                    <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ backgroundColor: APP_META[appKey].color }} />
-                    <span>{APP_META[appKey].title}</span>
-                  </button>
-                ))}
-              </div>
-              <div className="border-t border-slate-800 p-1.5 flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setStartMenuOpen(false);
-                    setShowSettings(true);
-                  }}
-                  className="flex-1 flex items-center justify-center gap-1.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800 rounded cursor-pointer"
-                >
-                  <Settings className="w-3.5 h-3.5" />
-                  設定
-                </button>
-                <button
-                  type="button"
-                  onClick={handleExitToTitle}
-                  className="flex-1 flex items-center justify-center gap-1.5 py-1.5 text-xs text-red-400 hover:bg-red-950/60 rounded cursor-pointer"
-                >
-                  <Power className="w-3.5 h-3.5" />
-                  終了
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* 通知センター */}
-          {notifOpen && (
-            <div
-              className="pointer-events-auto absolute bottom-12 right-2 z-40 w-72 max-h-[60dvh] bg-[#0F172A] border border-slate-700 rounded-md shadow-2xl overflow-hidden flex flex-col"
-              onMouseDown={(e) => e.stopPropagation()}
-              onTouchStart={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between px-3 py-2 bg-slate-950 border-b border-slate-800 text-xs font-semibold text-white">
-                <span>通知センター</span>
-                <button
-                  type="button"
-                  onClick={() => setNotifications([])}
-                  className="text-[10px] text-slate-400 hover:text-white cursor-pointer"
-                >
-                  消去
-                </button>
-              </div>
-              <div className="p-2 space-y-1.5 overflow-y-auto flex-1">
-                {notifications.length === 0 ? (
-                  <div className="py-6 text-center text-xs text-slate-500">新しい通知はありません</div>
-                ) : (
-                  notifications.map((n) => (
-                    <div key={n.id} className="p-2 bg-slate-900 border border-slate-800 rounded text-[11px]">
-                      <div className="flex items-center justify-between font-mono">
-                        <span className={n.severity === 'error' ? 'text-red-400' : n.severity === 'warning' ? 'text-amber-400' : 'text-sky-400'}>
-                          {n.title}
-                        </span>
-                        <span className="text-[10px] text-slate-500 tabular-nums">{n.time}</span>
-                      </div>
-                      <div className="text-slate-300 mt-0.5">{n.body}</div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* 下部 BREAK OS タスクバー */}
-          <div className="relative z-30 h-11 shrink-0 bg-[#0B111C] border-t border-slate-800 px-2 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1 overflow-x-auto min-w-0">
-              <button
-                type="button"
-                onClick={() => {
-                  soundFX.playClick();
-                  setStartMenuOpen((o) => !o);
-                  setNotifOpen(false);
-                }}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-mono font-bold whitespace-nowrap shrink-0 cursor-pointer ${
-                  startMenuOpen ? 'bg-orange-500 text-white' : 'bg-slate-800 hover:bg-slate-700 text-slate-100'
-                }`}
-              >
-                <Grid className="w-3.5 h-3.5" />
-                OS
-              </button>
-
-              {(Object.keys(APP_META) as AppType[]).map((appKey) => (
-                <button
-                  key={appKey}
-                  type="button"
-                  onClick={() => {
-                    soundFX.playClick();
-                    setActiveApp((prev) => (prev === appKey ? null : appKey));
-                    setLinkedWindow(null);
-                    setStartMenuOpen(false);
-                  }}
-                  title={APP_META[appKey].title}
-                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded text-[11px] whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                    activeApp === appKey
-                      ? 'bg-blue-600 text-white'
-                      : 'text-slate-300 hover:bg-slate-800'
-                  }`}
-                >
-                  <span className="w-2 h-2 rounded-xs shrink-0" style={{ backgroundColor: APP_META[appKey].color }} />
-                  <span className="hidden md:inline">{APP_META[appKey].short}</span>
-                </button>
-              ))}
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0 font-mono text-xs text-slate-300">
-              <button
-                type="button"
-                onClick={() => setTouchPadEnabled((v) => !v)}
-                className={`p-1.5 rounded cursor-pointer ${
-                  touchPadEnabled ? 'bg-orange-500/25 text-orange-300 border border-orange-500/50' : 'hover:bg-slate-800 text-slate-300'
-                }`}
-                title="タッチ操作パッド ON/OFF"
-                aria-label="タッチ操作パッド切替"
-              >
-                <Gamepad2 className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveApp((p) => (p === 'EXPLORER' ? null : 'EXPLORER'))}
-                className="p-1.5 hover:bg-slate-800 rounded text-slate-300 cursor-pointer"
-                title="持ち物 (Tab)"
-              >
-                <Backpack className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setMuted((m) => !m)}
-                className="p-1.5 hover:bg-slate-800 rounded text-slate-300 cursor-pointer"
-                title="消音 / 解除"
-              >
-                {muted ? <VolumeX className="w-4 h-4 text-red-400" /> : <Volume2 className="w-4 h-4" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setNotifOpen((o) => !o);
-                  setStartMenuOpen(false);
-                }}
-                className="relative p-1.5 hover:bg-slate-800 rounded text-slate-300 cursor-pointer"
-                title="通知センター"
-              >
-                <Bell className="w-4 h-4" />
-                {notifications.length > 0 && (
-                  <span className="absolute top-0.5 right-0.5 text-[9px] font-bold text-orange-400">
-                    {Math.min(9, notifications.length)}
-                  </span>
-                )}
-              </button>
-              <span className="px-2 tabular-nums text-slate-200">{clock}</span>
-            </div>
-          </div>
 
           {/* Esc メニュー */}
           {pauseMenuOpen && snapshot?.phase !== 'FINISHED' && (
