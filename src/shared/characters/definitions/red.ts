@@ -1,0 +1,45 @@
+import { CharacterDefinition } from '../CharacterDefinition';
+
+export const RED_CHARACTER: CharacterDefinition = {
+  id: 'RED',
+  name: 'RED',
+  title: 'マーシャルアーツ',
+  archetype: '近距離格闘型',
+  color: '#EF4444',
+  accentColor: '#FB7185',
+  summary: '3段コンボと豪快な蹴り、地面強打で窓の積荷ごと粉砕する格闘家。',
+  altColors: ['#EF4444', '#DC2626', '#F43F5E', '#B91C1C'],
+  trimColors: ['#FFFFFF', '#FDE047', '#38BDF8', '#0F172A'],
+  normal: {
+    id: 'rush_punch',
+    name: 'RUSH PUNCH',
+    subtitle: '3段ラッシュパンチ',
+    description: '前進しながら素早い3段コンボ。3段目は強いノックバックを与える。',
+    cooldown: 0.24,
+    damageText: '6 (3段目強)',
+  },
+  special: {
+    id: 'power_kick',
+    name: 'POWER KICK',
+    subtitle: '吹き飛ばし蹴り',
+    description: '強烈な蹴りで敵を大きく吹き飛ばす。ウィンドウを蹴ると高速で飛翔する。',
+    cooldown: 8.0,
+    damageText: '20',
+  },
+  charge: {
+    id: 'ground_smash',
+    name: 'GROUND SMASH',
+    subtitle: '地面強打・跳ね上げ',
+    description: '最大1.5秒チャージ。周囲の敵と物体を跳ね上げ、積まれた窓を崩す。',
+    maxCharge: 1.5,
+    damageText: '最大22',
+  },
+  passive: {
+    id: 'fighting_spirit',
+    name: 'FIGHTING SPIRIT',
+    subtitle: '闘志ゲージ',
+    description: '近接攻撃を連続命中でゲージ上昇。最大で次の通常攻撃が強化される。',
+  },
+  aiPreferredRange: { min: 40, max: 135 },
+  aiStyle: 'MELEE',
+};

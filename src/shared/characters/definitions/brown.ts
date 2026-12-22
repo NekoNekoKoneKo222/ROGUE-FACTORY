@@ -1,0 +1,45 @@
+import { CharacterDefinition } from '../CharacterDefinition';
+
+export const BROWN_CHARACTER: CharacterDefinition = {
+  id: 'BROWN',
+  name: 'BROWN',
+  title: 'アース',
+  archetype: '剛腕・地形生成型',
+  color: '#92400E',
+  accentColor: '#D97706',
+  summary: '岩の柱で足場を作り、隕石岩と剛腕ウィンドウ投擲で粉砕するパワー型。',
+  altColors: ['#92400E', '#B45309', '#78350F', '#A16207'],
+  trimColors: ['#FFFFFF', '#FDE047', '#38BDF8', '#0F172A'],
+  normal: {
+    id: 'rock_punch',
+    name: 'ROCK PUNCH',
+    subtitle: '岩石パンチ',
+    description: '岩をまとった重い近接打撃。ウィンドウにも高威力。',
+    cooldown: 0.42,
+    damageText: '10',
+  },
+  special: {
+    id: 'stone_pillar',
+    name: 'STONE PILLAR',
+    subtitle: '岩柱生成',
+    description: '地面から足場として使える岩の柱を突き上げる（CT10秒）。',
+    cooldown: 10.0,
+    damageText: '足場生成',
+  },
+  charge: {
+    id: 'meteor_rock',
+    name: 'METEOR ROCK',
+    subtitle: '巨大隕石岩落下',
+    description: '頭上から巨大な岩を落としウィンドウと敵を押し潰す（最大25）。',
+    maxCharge: 1.5,
+    damageText: '最大25',
+  },
+  passive: {
+    id: 'heavy_lifter',
+    name: 'HEAVY LIFTER',
+    subtitle: '剛腕運搬',
+    description: '重いウィンドウを持つ際の速度低下を軽減し、遠くへ投げられる。',
+  },
+  aiPreferredRange: { min: 55, max: 165 },
+  aiStyle: 'MELEE',
+};

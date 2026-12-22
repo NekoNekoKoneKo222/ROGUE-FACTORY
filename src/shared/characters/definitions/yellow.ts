@@ -1,0 +1,45 @@
+import { CharacterDefinition } from '../CharacterDefinition';
+
+export const YELLOW_CHARACTER: CharacterDefinition = {
+  id: 'YELLOW',
+  name: 'YELLOW',
+  title: 'エレクトリック',
+  archetype: '電撃・連鎖攻撃型',
+  color: '#EAB308',
+  accentColor: '#FEF08A',
+  summary: '連鎖する雷撃とアプリ停止で複数戦に強いスピードアタッカー。',
+  altColors: ['#EAB308', '#FACC15', '#CA8A04', '#F59E0B'],
+  trimColors: ['#0F172A', '#3B82F6', '#FFFFFF', '#EF4444'],
+  normal: {
+    id: 'spark_shot',
+    name: 'SPARK SHOT',
+    subtitle: '電気弾',
+    description: '高速の電気弾を発射。命中すると静電気ゲージが上昇する。',
+    cooldown: 0.38,
+    damageText: '8',
+  },
+  special: {
+    id: 'chain_lightning',
+    name: 'CHAIN LIGHTNING',
+    subtitle: '最大3体連鎖電撃',
+    description: '近くの敵へ次々連鎖（最大3対象）。連鎖ごとにダメージが減衰。',
+    cooldown: 10.0,
+    damageText: '16→12→8',
+  },
+  charge: {
+    id: 'overcharge',
+    name: 'OVERCHARGE',
+    subtitle: '周囲放電・停止',
+    description: '最大1.5秒チャージ。周囲に最大20ダメージを与え、一部窓アプリを停止。',
+    maxCharge: 1.5,
+    damageText: '最大20',
+  },
+  passive: {
+    id: 'static_charge',
+    name: 'STATIC CHARGE',
+    subtitle: '帯電強化',
+    description: '攻撃命中で電気ゲージ上昇。最大時に次の通常攻撃が強化される。',
+  },
+  aiPreferredRange: { min: 150, max: 350 },
+  aiStyle: 'CHAIN',
+};

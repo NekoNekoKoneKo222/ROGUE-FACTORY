@@ -1,0 +1,45 @@
+import { CharacterDefinition } from '../CharacterDefinition';
+
+export const PURPLE_CHARACTER: CharacterDefinition = {
+  id: 'PURPLE',
+  name: 'PURPLE',
+  title: 'ポータルコントロール',
+  archetype: '空間操作・トリック型',
+  color: '#8B5CF6',
+  accentColor: '#C084FC',
+  summary: '2つのポータルで自身や小型ウィンドウを転送するトリックスター。',
+  altColors: ['#8B5CF6', '#A855F7', '#7C3AED', '#9333EA'],
+  trimColors: ['#FFFFFF', '#34D399', '#F472B6', '#FDE047'],
+  normal: {
+    id: 'void_bullet',
+    name: 'VOID BULLET',
+    subtitle: '虚空弾',
+    description: '紫色のエネルギー弾を発射。ポータルを通過して奇襲できる。',
+    cooldown: 0.4,
+    damageText: '8',
+  },
+  special: {
+    id: 'portal_pair',
+    name: 'PORTAL PAIR',
+    subtitle: '対ポータル設置（8秒）',
+    description: '足元と照準側に2つのポータルを設置。プレイヤーや小型物体が通過可能。',
+    cooldown: 15.0,
+    damageText: '持続8秒',
+  },
+  charge: {
+    id: 'space_burst',
+    name: 'SPACE BURST',
+    subtitle: '空間衝撃波',
+    description: '最大1.5秒チャージ。指定方向へ衝撃波を放ち敵と小型物体を押し出す。',
+    maxCharge: 1.5,
+    damageText: '最大18',
+  },
+  passive: {
+    id: 'portal_momentum',
+    name: 'PORTAL MOMENTUM',
+    subtitle: '転送加速',
+    description: 'ポータル通過後、短時間だけ移動速度が上昇する。',
+  },
+  aiPreferredRange: { min: 170, max: 380 },
+  aiStyle: 'TRICKSTER',
+};

@@ -1,0 +1,45 @@
+import { CharacterDefinition } from '../CharacterDefinition';
+
+export const SILVER_CHARACTER: CharacterDefinition = {
+  id: 'SILVER',
+  name: 'SILVER',
+  title: 'ミラー',
+  archetype: 'カウンター・反射型',
+  color: '#94A3B8',
+  accentColor: '#E2E8F0',
+  summary: 'タイミング反射と鏡の壁で遠距離攻撃を逆利用するカウンターマスター。',
+  altColors: ['#94A3B8', '#CBD5E1', '#64748B', '#E2E8F0'],
+  trimColors: ['#0F172A', '#3B82F6', '#F97316', '#EF4444'],
+  normal: {
+    id: 'mirror_shard',
+    name: 'MIRROR SHARD',
+    subtitle: '鏡破片投擲',
+    description: '鋭利な鏡の破片を投擲。反射エネルギー最大で強化。',
+    cooldown: 0.38,
+    damageText: '7',
+  },
+  special: {
+    id: 'counter_reflect',
+    name: 'COUNTER REFLECT',
+    subtitle: '瞬間反射（0.7秒）',
+    description: '正面からの攻撃を0.7秒間反射する（CT10秒）。',
+    cooldown: 10.0,
+    damageText: '反射0.7秒',
+  },
+  charge: {
+    id: 'mirror_wall',
+    name: 'MIRROR WALL',
+    subtitle: '反射ミラー壁',
+    description: '耐久50の大きな鏡を設置しビームや音符を跳ね返す。',
+    maxCharge: 1.3,
+    damageText: '耐久50',
+  },
+  passive: {
+    id: 'reflection_energy',
+    name: 'REFLECTION ENERGY',
+    subtitle: '反射ゲージ',
+    description: '反射成功でゲージ上昇。最大で次の通常攻撃が強化される。',
+  },
+  aiPreferredRange: { min: 150, max: 350 },
+  aiStyle: 'CONTROL',
+};

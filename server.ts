@@ -1,987 +1,586 @@
-import 'dotenv/config';
-import crypto from 'node:crypto';
-import fs from 'node:fs';
-import http from 'node:http';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
 import express from 'express';
-import { Server as SocketIOServer } from 'socket.io';
-import type { Socket } from 'socket.io';
+import http from 'http';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { Server as SocketIOServer, Socket } from 'socket.io';
 import {
-  FIGHTER_PALETTE,
+  assignUniquePlayerColors,
+  CPU_NAMES,
   FIXED_DT,
   MAX_PLAYERS,
-  RECONNECT_GRACE_MS,
-  SERVER_SNAPSHOT_MS,
-  WEAPON_SELECT_SECONDS,
-  createEmptyInput,
-} from './src/shared/types.ts';
-import type {
-  FighterInput,
-  GameEvent,
-  LobbyPlayer,
-  MapId,
-  MatchPhase,
-  PlatformSnapshot,
-  RoomSettings,
-  RoomState,
-  WeaponId,
-  WeaponSkin,
-  WorldSnapshot,
-} from './src/shared/types.ts';
+  PLAYER_COLORS,
+  resolvePaletteVariant,
+} from './src/shared/constants';
 import {
-  assignBalancedSlots,
-  clampPlayersCount,
-  createDefaultSettings,
-  isValidDifficulty,
-  isValidMode,
-  isValidSkin,
-  makeCpuPlayer,
-  pickRandomWeapon,
-  sanitizeName,
-  sanitizeRoomCode,
-  syncAutoFillCpus,
-} from './src/shared/defaults.ts';
-import { isValidWeaponId } from './src/shared/weapons.ts';
-import { MAP_IDS, isValidMapId } from './src/shared/maps.ts';
-import { isValidAnomalyId } from './src/shared/anomalies.ts';
-import { GameEngine } from './src/shared/engine.ts';
+  DEFAULT_CHARACTER_ID,
+  isValidCharacterId,
+  pickCpuCharacterId,
+  resolveCharacterColors,
+} from './src/shared/characters/CharacterRegistry';
+import { SimulationEngine } from './src/shared/SimulationEngine';
+import {
+  AppCommand,
+  CharacterId,
+  CpuDifficulty,
+  GameMode,
+  MapId,
+  PlayerInput,
+  RoomState,
+  TeamId,
+} from './src/shared/types';
+
+dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const PORT = Number(process.env.PORT || 3000);
+const isProduction = process.env.NODE_ENV === 'production';
 
-const PORT = Number(process.env.PORT) || 3000;
-const IS_PROD = process.env.NODE_ENV === 'production';
-const MAX_ROOMS = 50;
-const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-
-interface SocketMeta {
-  roomCode: string | null;
-  playerId: string | null;
-  controlCount: number;
-  controlResetAt: number;
-  inputCount: number;
-  inputResetAt: number;
-  createCount: number;
-  createResetAt: number;
-}
-
-interface RoomPlayerRecord extends LobbyPlayer {
+interface RoomPlayerRecord {
+  id: string;
+  sessionToken: string;
   socketId: string | null;
-  reconnectToken: string | null;
-  disconnectTimer: NodeJS.Timeout | null;
+  name: string;
+  characterId: CharacterId;
+  color: string;
+  trimColor: string;
+  colorVariant: 1 | 2 | 3 | 4;
+  isCpu: boolean;
+  connected: boolean;
+  team: TeamId;
+  ping: number;
 }
 
-interface ServerRoom {
+interface RoomRecord {
   code: string;
-  phase: MatchPhase;
-  settings: RoomSettings;
-  players: RoomPlayerRecord[];
-  activeMapId: MapId;
-  weaponSelectEndAt: number;
-  weaponSelectTimer: NodeJS.Timeout | null;
-  engine: GameEngine | null;
-  simTimer: NodeJS.Timeout | null;
-  lastStepAt: number;
-  accumulator: number;
-  lastSnapshotAt: number;
-  snapshotSeq: number;
-  bufferedEvents: GameEvent[];
-  lastPlatformHash: string;
-  lastRound: number;
-  createdAt: number;
-  lastActivityAt: number;
+  hostId: string;
+  phase: 'LOBBY' | 'PLAYING' | 'FINISHED';
+  mode: GameMode;
+  mapId: MapId;
+  cpuFill: boolean;
+  cpuDifficulty: CpuDifficulty;
+  players: Map<string, RoomPlayerRecord>;
+  sim: SimulationEngine | null;
+  interval: NodeJS.Timeout | null;
+  snapshotTick: number;
+  lastActivity: number;
 }
 
-const rooms = new Map<string, ServerRoom>();
-const socketMeta = new Map<string, SocketMeta>();
+const rooms = new Map<string, RoomRecord>();
+const socketToRoom = new Map<string, { code: string; playerId: string }>();
 
-function generateRoomCode(): string {
-  for (let attempt = 0; attempt < 40; attempt += 1) {
-    const bytes = crypto.randomBytes(6);
-    let code = '';
-    for (let i = 0; i < 6; i += 1) {
-      code += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length];
-    }
-    if (!rooms.has(code)) return code;
+function makeRoomCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = '';
+  for (let i = 0; i < 6; i += 1) {
+    out += chars[Math.floor(Math.random() * chars.length)];
   }
-  return crypto.randomBytes(4).toString('hex').toUpperCase();
+  return rooms.has(out) ? makeRoomCode() : out;
 }
 
-function generateToken(): string {
-  return crypto.randomBytes(24).toString('hex');
+function makePlayerId(): string {
+  return `p_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function getAllowedOrigins(): Set<string> | null {
-  const raw = [process.env.APP_URL, process.env.ALLOWED_ORIGIN].filter(Boolean).join(',');
-  if (!raw.trim()) return null;
-  const set = new Set<string>();
-  for (const part of raw.split(',')) {
-    const trimmed = part.trim().replace(/\/+$/, '');
-    if (trimmed) set.add(trimmed);
-  }
-  return set.size > 0 ? set : null;
+function sanitizeName(raw: unknown): string {
+  const s = String(raw || '').trim().slice(0, 16);
+  return s.replace(/[<>&"'`]/g, '') || 'PLAYER';
 }
 
-function checkRate(meta: SocketMeta, kind: 'control' | 'input' | 'create'): boolean {
-  const now = Date.now();
-  if (kind === 'control') {
-    if (now > meta.controlResetAt) {
-      meta.controlCount = 0;
-      meta.controlResetAt = now + 1000;
-    }
-    meta.controlCount += 1;
-    return meta.controlCount <= 22;
-  }
-  if (kind === 'input') {
-    if (now > meta.inputResetAt) {
-      meta.inputCount = 0;
-      meta.inputResetAt = now + 1000;
-    }
-    meta.inputCount += 1;
-    return meta.inputCount <= 80;
-  }
-  if (now > meta.createResetAt) {
-    meta.createCount = 0;
-    meta.createResetAt = now + 60_000;
-  }
-  meta.createCount += 1;
-  return meta.createCount <= 8;
+function sanitizeColor(raw: unknown, fallbackIdx: number): string {
+  const s = String(raw || '').trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(s)) return s;
+  return PLAYER_COLORS[fallbackIdx % PLAYER_COLORS.length].hex;
 }
 
-function toPublicPlayer(p: RoomPlayerRecord): LobbyPlayer {
-  return {
-    id: p.id,
-    name: p.name,
-    isCpu: p.isCpu,
-    isHost: p.isHost,
-    isSpectator: p.isSpectator,
-    connected: p.connected,
-    ready: p.ready,
-    team: p.team,
-    slot: p.slot,
-    color: p.color,
-    weaponId: p.weaponId,
-    weaponLocked: p.weaponLocked,
-    weaponSkin: p.weaponSkin,
-    masteryLevel: p.masteryLevel,
-    title: p.title,
-  };
-}
-
-function serializeRoom(room: ServerRoom): RoomState {
-  const remain =
-    room.phase === 'WEAPON_SELECT'
-      ? Math.max(0, Math.ceil((room.weaponSelectEndAt - Date.now()) / 1000))
-      : 0;
+function serializeRoom(room: RoomRecord): RoomState {
   return {
     code: room.code,
+    hostId: room.hostId,
     phase: room.phase,
-    settings: { ...room.settings, enabledAnomalies: [...room.settings.enabledAnomalies] },
-    players: room.players.map(toPublicPlayer),
-    weaponSelectRemaining: remain,
-    activeMapId: room.activeMapId,
-    isOnline: true,
+    mode: room.mode,
+    mapId: room.mapId,
+    cpuFill: room.cpuFill,
+    cpuDifficulty: room.cpuDifficulty,
+    maxPlayers: MAX_PLAYERS,
+    players: Array.from(room.players.values()).map((p) => ({
+      id: p.id,
+      name: p.name,
+      characterId: p.characterId,
+      color: p.color,
+      trimColor: p.trimColor,
+      colorVariant: p.colorVariant,
+      isHost: p.id === room.hostId,
+      isCpu: p.isCpu,
+      connected: p.connected,
+      team: p.team,
+      ping: p.ping,
+    })),
   };
 }
 
-function hashPlatforms(plats: PlatformSnapshot[]): string {
-  return plats
-    .map((p) => `${p.id}:${p.kind}:${p.x},${p.y},${p.a}:${p.hp ?? ''}:${p.crumbling ?? ''}:${p.telegraph ?? ''}`)
-    .join('|');
+function broadcastRoomState(io: SocketIOServer, room: RoomRecord) {
+  io.to(room.code).emit('room:state', serializeRoom(room));
 }
 
-function ensureHost(room: ServerRoom): void {
-  const hasHost = room.players.some((p) => !p.isCpu && p.isHost && p.connected);
-  if (hasHost) return;
-  for (const p of room.players) p.isHost = false;
-  const next = room.players.find((p) => !p.isCpu && p.connected) ?? room.players.find((p) => !p.isCpu);
-  if (next) {
-    next.isHost = true;
-    next.ready = true;
+function stopRoomSim(room: RoomRecord) {
+  if (room.interval) {
+    clearInterval(room.interval);
+    room.interval = null;
+  }
+  if (room.sim) {
+    room.sim.destroy();
+    room.sim = null;
   }
 }
 
-function stopRoomLoops(room: ServerRoom): void {
-  if (room.simTimer) {
-    clearInterval(room.simTimer);
-    room.simTimer = null;
+function startRoomMatch(io: SocketIOServer, room: RoomRecord) {
+  stopRoomSim(room);
+  room.phase = 'PLAYING';
+  room.lastActivity = Date.now();
+  room.snapshotTick = 0;
+
+  const sim = new SimulationEngine();
+  sim.onNotify = (title, body, severity) => {
+    io.to(room.code).emit('game:notify', {
+      id: `n_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      title,
+      body,
+      severity,
+      time: new Date().toTimeString().slice(0, 8),
+    });
+  };
+  room.sim = sim;
+
+  const participants: {
+    id: string;
+    name: string;
+    characterId: CharacterId;
+    color: string;
+    colorVariant?: 1 | 2 | 3 | 4;
+    isCpu: boolean;
+    cpuDifficulty?: CpuDifficulty;
+    team: TeamId;
+  }[] = [];
+
+  for (const p of room.players.values()) {
+    participants.push({
+      id: p.id,
+      name: p.name,
+      characterId: p.characterId,
+      color: p.color,
+      colorVariant: p.colorVariant,
+      isCpu: false,
+      team: p.team,
+    });
   }
-  if (room.weaponSelectTimer) {
-    clearInterval(room.weaponSelectTimer);
-    room.weaponSelectTimer = null;
+
+  // Optional CPU fill with distinct characters & colors
+  if (room.cpuFill && participants.length < 4) {
+    let idx = 0;
+    const usedChars = new Set<CharacterId>(participants.map((p) => p.characterId));
+    while (participants.length < 4 && idx < CPU_NAMES.length) {
+      const cpuChar = pickCpuCharacterId(idx, Array.from(usedChars));
+      usedChars.add(cpuChar);
+      const cpuVar = (((idx % 2) + 1) as 1 | 2);
+      const cpuPal = resolveCharacterColors(cpuChar, cpuVar);
+      participants.push({
+        id: `cpu_${idx + 1}`,
+        name: CPU_NAMES[idx],
+        characterId: cpuChar,
+        color: cpuPal.color,
+        colorVariant: cpuVar,
+        isCpu: true,
+        cpuDifficulty: room.cpuDifficulty,
+        team: (participants.length % 2) as TeamId,
+      });
+      idx += 1;
+    }
   }
+
+  sim.startMatch({
+    mode: room.mode,
+    mapId: room.mapId,
+    players: participants,
+  });
+
+  broadcastRoomState(io, room);
+  io.to(room.code).emit('game:started', { mode: room.mode, mapId: room.mapId });
+  io.to(room.code).emit('game:snapshot', sim.getSnapshot());
+
+  // 60Hz fixed physics tick, 20Hz snapshot broadcast
+  room.interval = setInterval(() => {
+    if (!room.sim) return;
+    room.sim.step(FIXED_DT);
+    room.snapshotTick += 1;
+
+    if (room.sim.phase === 'FINISHED' && room.phase !== 'FINISHED') {
+      room.phase = 'FINISHED';
+      io.to(room.code).emit('game:snapshot', room.sim.getSnapshot());
+      broadcastRoomState(io, room);
+      return;
+    }
+
+    if (room.snapshotTick % 3 === 0) {
+      io.to(room.code).emit('game:snapshot', room.sim.getSnapshot());
+    }
+  }, Math.round(FIXED_DT * 1000));
 }
 
-function destroyRoom(room: ServerRoom): void {
-  stopRoomLoops(room);
-  for (const p of room.players) {
-    if (p.disconnectTimer) clearTimeout(p.disconnectTimer);
+function leaveCurrentRoom(io: SocketIOServer, socket: Socket, permanent: boolean) {
+  const ref = socketToRoom.get(socket.id);
+  if (!ref) return;
+  socketToRoom.delete(socket.id);
+  socket.leave(ref.code);
+
+  const room = rooms.get(ref.code);
+  if (!room) return;
+  const p = room.players.get(ref.playerId);
+  if (!p) return;
+
+  if (permanent) {
+    room.players.delete(ref.playerId);
+    if (room.sim) room.sim.setPlayerConnected(ref.playerId, false);
+  } else {
+    p.connected = false;
+    p.socketId = null;
+    if (room.sim) room.sim.setPlayerConnected(ref.playerId, false);
   }
-  room.engine = null;
-  rooms.delete(room.code);
+
+  if (room.hostId === ref.playerId) {
+    const nextHost = Array.from(room.players.values()).find((x) => x.connected) ?? Array.from(room.players.values())[0];
+    if (nextHost) room.hostId = nextHost.id;
+  }
+
+  const anyConnected = Array.from(room.players.values()).some((x) => x.connected);
+  if (!anyConnected && permanent) {
+    stopRoomSim(room);
+    rooms.delete(room.code);
+    return;
+  }
+
+  room.lastActivity = Date.now();
+  broadcastRoomState(io, room);
 }
 
-function maybeCleanupEmptyRoom(room: ServerRoom): void {
-  const anyHuman = room.players.some((p) => !p.isCpu);
-  if (!anyHuman) {
-    destroyRoom(room);
-  }
-}
-
-async function main(): Promise<void> {
+async function bootstrap() {
   const app = express();
-  app.disable('x-powered-by');
   app.set('trust proxy', 1);
+  app.use(express.json({ limit: '64kb' }));
 
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, rooms: rooms.size });
+  app.get('/healthz', (_req, res) => {
+    res.json({ ok: true, rooms: rooms.size, uptime: Math.round(process.uptime()) });
+  });
+
+  app.get('/api/rooms', (_req, res) => {
+    const publicRooms = Array.from(rooms.values())
+      .filter((r) => r.phase === 'LOBBY')
+      .slice(0, 20)
+      .map((r) => ({
+        code: r.code,
+        mode: r.mode,
+        mapId: r.mapId,
+        players: r.players.size,
+        maxPlayers: MAX_PLAYERS,
+      }));
+    res.json({ rooms: publicRooms });
   });
 
   const server = http.createServer(app);
-  const allowedOrigins = getAllowedOrigins();
-
   const io = new SocketIOServer(server, {
     cors: {
       origin: true,
       credentials: false,
-      methods: ['GET', 'POST'],
     },
-    allowRequest: (req, cb) => {
-      const origin = req.headers.origin;
-      if (!origin || !allowedOrigins) return cb(null, true);
-      const normalized = origin.replace(/\/+$/, '');
-      if (allowedOrigins.has(normalized)) return cb(null, true);
-      try {
-        const originHost = new URL(origin).host.toLowerCase();
-        const fwdHost = String(req.headers['x-forwarded-host'] ?? '').split(',')[0].trim().toLowerCase();
-        const reqHost = String(req.headers.host ?? '').trim().toLowerCase();
-        if ((fwdHost && originHost === fwdHost) || (reqHost && originHost === reqHost)) {
-          return cb(null, true);
-        }
-      } catch {
-        return cb('Invalid origin', false);
-      }
-      return cb('Origin not allowed', false);
-    },
-    pingInterval: 10000,
+    pingInterval: 5000,
     pingTimeout: 10000,
-    maxHttpBufferSize: 16 * 1024,
   });
 
-  function broadcastRoom(room: ServerRoom): void {
-    room.lastActivityAt = Date.now();
-    io.to(room.code).emit('room:state', serializeRoom(room));
-  }
-
-  function startBattle(room: ServerRoom): void {
-    if (room.weaponSelectTimer) {
-      clearInterval(room.weaponSelectTimer);
-      room.weaponSelectTimer = null;
-    }
-
-    // Lock everyone's selected weapon and fill CPUs if auto-fill is enabled
-    room.players = syncAutoFillCpus(room.players, room.settings).map((lp) => {
-      const existing = room.players.find((rp) => rp.id === lp.id);
-      if (existing) {
-        existing.slot = lp.slot;
-        existing.color = lp.color;
-        existing.weaponLocked = true;
-        if (existing.isCpu) existing.weaponId = pickRandomWeapon();
-        return existing;
-      }
-      return {
-        ...lp,
-        socketId: null,
-        reconnectToken: null,
-        disconnectTimer: null,
-      };
-    });
-
-    // Ensure at least 2 active players in non-training modes
-    const active = room.players.filter((p) => !p.isSpectator);
-    if (active.length < 2) {
-      const cpu = makeCpuPlayer(`cpu_${Date.now().toString(36)}`, active.length, 'B');
-      room.players.push({
-        ...cpu,
-        socketId: null,
-        reconnectToken: null,
-        disconnectTimer: null,
-      });
-    }
-    assignBalancedSlots(room.players);
-
-    room.phase = 'PLAYING';
-    room.engine = new GameEngine(room.settings);
-    room.engine.startMatch(room.players.map(toPublicPlayer), room.activeMapId);
-    room.lastStepAt = Date.now();
-    room.accumulator = 0;
-    room.lastSnapshotAt = 0;
-    room.snapshotSeq = 0;
-    room.bufferedEvents = [];
-    room.lastPlatformHash = '';
-    room.lastRound = 0;
-
-    broadcastRoom(room);
-
-    // Send immediate initial full snapshot
-    const initialSnap = room.engine.getSnapshot(true);
-    room.lastPlatformHash = hashPlatforms(initialSnap.platforms);
-    room.lastRound = initialSnap.round;
-    io.to(room.code).emit('game:snapshot', initialSnap);
-
-    if (room.simTimer) clearInterval(room.simTimer);
-    room.simTimer = setInterval(() => {
-      const engine = room.engine;
-      if (!engine) return;
-      const now = Date.now();
-      const dt = Math.min(60, now - room.lastStepAt);
-      room.lastStepAt = now;
-      room.accumulator += dt;
-
-      let steps = 0;
-      while (room.accumulator >= FIXED_DT && steps < 4) {
-        engine.step();
-        const evs = engine.drainEvents();
-        if (evs.length > 0 && room.bufferedEvents.length < 220) {
-          room.bufferedEvents.push(...evs);
-        }
-        room.accumulator -= FIXED_DT;
-        steps += 1;
-      }
-
-      const phaseChanged = engine.phase !== room.phase;
-      if (phaseChanged) {
-        room.phase = engine.phase;
-      }
-
-      if (now - room.lastSnapshotAt >= SERVER_SNAPSHOT_MS || phaseChanged) {
-        room.lastSnapshotAt = now;
-        room.snapshotSeq += 1;
-        const rawSnap = engine.getSnapshot(false);
-        const snap: Omit<WorldSnapshot, 'platforms'> & { platforms?: PlatformSnapshot[] } = rawSnap;
-        snap.events = room.bufferedEvents;
-        room.bufferedEvents = [];
-
-        const pHash = hashPlatforms(rawSnap.platforms);
-        const isKeyframe =
-          room.snapshotSeq % 20 === 1 ||
-          snap.round !== room.lastRound ||
-          phaseChanged ||
-          pHash !== room.lastPlatformHash;
-
-        if (isKeyframe) {
-          room.lastPlatformHash = pHash;
-          room.lastRound = snap.round;
-        } else {
-          // Delta omission of unchanged platforms
-          snap.platforms = undefined;
-        }
-
-        io.to(room.code).emit('game:snapshot', snap);
-
-        if (phaseChanged) {
-          broadcastRoom(room);
-        }
-
-        if (engine.phase === 'RESULTS') {
-          if (room.simTimer) {
-            clearInterval(room.simTimer);
-            room.simTimer = null;
-          }
-        }
-      }
-    }, Math.floor(FIXED_DT));
-  }
-
-  function startWeaponSelect(room: ServerRoom): void {
-    stopRoomLoops(room);
-    room.engine = null;
-    room.phase = 'WEAPON_SELECT';
-    room.activeMapId =
-      room.settings.mapId === 'RANDOM'
-        ? MAP_IDS[Math.floor(Math.random() * MAP_IDS.length)]
-        : room.settings.mapId;
-
-    for (const p of room.players) {
-      p.isSpectator = false;
-      p.weaponLocked = p.isCpu;
-      if (p.isCpu) p.weaponId = pickRandomWeapon();
-    }
-    assignBalancedSlots(room.players);
-
-    if (room.settings.mode === 'TRAINING') {
-      startBattle(room);
-      return;
-    }
-
-    room.weaponSelectEndAt = Date.now() + WEAPON_SELECT_SECONDS * 1000;
-    broadcastRoom(room);
-
-    room.weaponSelectTimer = setInterval(() => {
-      if (room.phase !== 'WEAPON_SELECT') return;
-      const remain = room.weaponSelectEndAt - Date.now();
-      const humans = room.players.filter((p) => !p.isCpu && !p.isSpectator && p.connected);
-      const allLocked = humans.length > 0 && humans.every((h) => h.weaponLocked);
-      if (remain <= 0 || allLocked) {
-        startBattle(room);
-      } else {
-        broadcastRoom(room);
-      }
-    }, 500);
-  }
-
-  function returnToLobby(room: ServerRoom): void {
-    stopRoomLoops(room);
-    room.engine = null;
-    room.phase = 'LOBBY';
-    // Remove disconnected humans that timed out and convert spectators back to active (up to 8)
-    room.players = room.players.filter((p) => p.isCpu || p.connected);
-    let activeCount = 0;
-    for (const p of room.players) {
-      if (!p.isCpu) {
-        if (activeCount < MAX_PLAYERS) {
-          p.isSpectator = false;
-          p.ready = p.isHost;
-          p.weaponLocked = false;
-          activeCount += 1;
-        } else {
-          p.isSpectator = true;
-        }
-      }
-    }
-    // Trim excess CPUs if humans filled slots
-    room.players = syncAutoFillCpus(room.players, room.settings).map((lp) => {
-      const existing = room.players.find((rp) => rp.id === lp.id);
-      return existing ?? { ...lp, socketId: null, reconnectToken: null, disconnectTimer: null };
-    });
-    ensureHost(room);
-    assignBalancedSlots(room.players);
-    broadcastRoom(room);
-  }
-
-  function leaveCurrentRoom(socket: Socket, explicit: boolean): void {
-    const meta = socketMeta.get(socket.id);
-    if (!meta || !meta.roomCode || !meta.playerId) return;
-    const room = rooms.get(meta.roomCode);
-    const playerId = meta.playerId;
-    socket.leave(meta.roomCode);
-    meta.roomCode = null;
-    meta.playerId = null;
-    if (!room) return;
-
-    const idx = room.players.findIndex((p) => p.id === playerId);
-    if (idx === -1) return;
-    const player = room.players[idx];
-    if (player.socketId && player.socketId !== socket.id) return;
-
-    if (explicit || room.phase === 'LOBBY') {
-      if (player.disconnectTimer) clearTimeout(player.disconnectTimer);
-      room.players.splice(idx, 1);
-      if (room.engine) {
-        room.engine.markPlayerAsCpuOrRemove(playerId);
-      }
-      ensureHost(room);
-      assignBalancedSlots(room.players);
-      broadcastRoom(room);
-      maybeCleanupEmptyRoom(room);
-      return;
-    }
-
-    // Disconnect grace period during active match for reconnect
-    player.connected = false;
-    player.socketId = null;
-    if (room.engine) {
-      room.engine.markPlayerAsCpuOrRemove(playerId);
-    }
-    ensureHost(room);
-    broadcastRoom(room);
-
-    if (player.disconnectTimer) clearTimeout(player.disconnectTimer);
-    player.disconnectTimer = setTimeout(() => {
-      const curIdx = room.players.findIndex((p) => p.id === playerId);
-      if (curIdx !== -1 && !room.players[curIdx].connected) {
-        room.players.splice(curIdx, 1);
-        ensureHost(room);
-        broadcastRoom(room);
-        maybeCleanupEmptyRoom(room);
-      }
-    }, RECONNECT_GRACE_MS);
-  }
-
   io.on('connection', (socket) => {
-    const now = Date.now();
-    const meta: SocketMeta = {
-      roomCode: null,
-      playerId: null,
-      controlCount: 0,
-      controlResetAt: now + 1000,
-      inputCount: 0,
-      inputResetAt: now + 1000,
-      createCount: 0,
-      createResetAt: now + 60_000,
-    };
-    socketMeta.set(socket.id, meta);
-
-    socket.on('room:create', (payload: unknown, ack?: (res: unknown) => void) => {
-      if (!checkRate(meta, 'create')) {
-        ack?.({ ok: false, error: 'ルーム作成の回数制限に達しました。少し待ってください。' });
-        return;
+    socket.on('ping:check', (sentAt: number) => {
+      socket.emit('ping:pong', sentAt);
+      const ref = socketToRoom.get(socket.id);
+      if (ref && typeof sentAt === 'number') {
+        const room = rooms.get(ref.code);
+        const p = room?.players.get(ref.playerId);
+        if (room && p) {
+          const rtt = Math.max(1, Math.min(999, Math.round(Date.now() - sentAt)));
+          p.ping = rtt;
+          room.sim?.setPlayerPing(p.id, rtt);
+        }
       }
-      if (rooms.size >= MAX_ROOMS) {
-        ack?.({ ok: false, error: '現在サーバーが満室です。少し待ってから再試行してください。' });
-        return;
-      }
-      leaveCurrentRoom(socket, true);
-      const data = (typeof payload === 'object' && payload !== null ? payload : {}) as Record<string, unknown>;
-      const name = sanitizeName(data.name, 'PLAYER 1');
-      const mode = isValidMode(data.mode) && data.mode !== 'TRAINING' ? data.mode : 'QUICK';
-      const weaponId: WeaponId = isValidWeaponId(data.weaponId) ? data.weaponId : 'HAMMER';
-      const weaponSkin: WeaponSkin = isValidSkin(data.weaponSkin) ? data.weaponSkin : 'DEFAULT';
-      const masteryLevel = Math.max(1, Math.min(30, Math.round(Number(data.masteryLevel) || 1)));
-      const title = sanitizeName(data.title, '').slice(0, 16);
+    });
 
-      const code = generateRoomCode();
-      const playerId = `p_${crypto.randomBytes(6).toString('hex')}`;
-      const reconnectToken = generateToken();
-      const settings = createDefaultSettings(mode);
+    socket.on('room:create', (payload: { name?: string; characterId?: CharacterId; color?: string; colorVariant?: 1 | 2 | 3 | 4; mode?: GameMode; mapId?: MapId; sessionToken?: string }, cb?: (res: unknown) => void) => {
+      leaveCurrentRoom(io, socket, true);
+      const code = makeRoomCode();
+      const playerId = makePlayerId();
+      const token = String(payload?.sessionToken || `tok_${Math.random().toString(36).slice(2, 12)}`);
+      const mode: GameMode = ['DESKTOP_BRAWL', 'LAST_PROCESS', 'SYSTEM_CAPTURE', 'VIRUS_INVASION', 'TRAINING'].includes(String(payload?.mode))
+        ? (payload.mode as GameMode)
+        : 'DESKTOP_BRAWL';
+      const mapId: MapId = ['DESKTOP_PRIME', 'DUAL_MONITOR', 'SERVER_RACK'].includes(String(payload?.mapId))
+        ? (payload.mapId as MapId)
+        : 'DESKTOP_PRIME';
 
-      const host: RoomPlayerRecord = {
+      const characterId: CharacterId = isValidCharacterId(payload?.characterId)
+        ? payload.characterId
+        : DEFAULT_CHARACTER_ID;
+      const reqVar: 1 | 2 | 3 | 4 = [1, 2, 3, 4].includes(Number(payload?.colorVariant)) ? (Number(payload?.colorVariant) as 1 | 2 | 3 | 4) : 1;
+      const pal = resolveCharacterColors(characterId, reqVar);
+
+      const rec: RoomPlayerRecord = {
         id: playerId,
-        name,
-        isCpu: false,
-        isHost: true,
-        isSpectator: false,
-        connected: true,
-        ready: true,
-        team: 'A',
-        slot: 0,
-        color: FIGHTER_PALETTE[0],
-        weaponId,
-        weaponLocked: false,
-        weaponSkin,
-        masteryLevel,
-        title,
+        sessionToken: token,
         socketId: socket.id,
-        reconnectToken,
-        disconnectTimer: null,
+        name: sanitizeName(payload?.name),
+        characterId,
+        color: pal.color,
+        trimColor: pal.trimColor,
+        colorVariant: reqVar,
+        isCpu: false,
+        connected: true,
+        team: 0,
+        ping: 10,
       };
 
-      const filled = syncAutoFillCpus([host], settings).map((lp) =>
-        lp.id === host.id ? host : { ...lp, socketId: null, reconnectToken: null, disconnectTimer: null },
-      );
-
-      const room: ServerRoom = {
+      const room: RoomRecord = {
         code,
+        hostId: playerId,
         phase: 'LOBBY',
-        settings,
-        players: filled,
-        activeMapId: settings.mapId === 'RANDOM' ? 'ROOFTOP' : settings.mapId,
-        weaponSelectEndAt: 0,
-        weaponSelectTimer: null,
-        engine: null,
-        simTimer: null,
-        lastStepAt: 0,
-        accumulator: 0,
-        lastSnapshotAt: 0,
-        snapshotSeq: 0,
-        bufferedEvents: [],
-        lastPlatformHash: '',
-        lastRound: 0,
-        createdAt: Date.now(),
-        lastActivityAt: Date.now(),
+        mode,
+        mapId,
+        cpuFill: true,
+        cpuDifficulty: 'NORMAL',
+        players: new Map([[playerId, rec]]),
+        sim: null,
+        interval: null,
+        snapshotTick: 0,
+        lastActivity: Date.now(),
       };
       rooms.set(code, room);
-      meta.roomCode = code;
-      meta.playerId = playerId;
+      socketToRoom.set(socket.id, { code, playerId });
       socket.join(code);
 
-      ack?.({ ok: true, playerId, reconnectToken, room: serializeRoom(room) });
-      broadcastRoom(room);
+      broadcastRoomState(io, room);
+      cb?.({ ok: true, code, playerId, sessionToken: token, room: serializeRoom(room) });
     });
 
-    socket.on('room:join', (payload: unknown, ack?: (res: unknown) => void) => {
-      if (!checkRate(meta, 'control')) {
-        ack?.({ ok: false, error: '操作が速すぎます。' });
-        return;
-      }
-      const data = (typeof payload === 'object' && payload !== null ? payload : {}) as Record<string, unknown>;
-      const code = sanitizeRoomCode(data.code);
+    socket.on('room:join', (payload: { code?: string; name?: string; characterId?: CharacterId; color?: string; colorVariant?: 1 | 2 | 3 | 4; sessionToken?: string }, cb?: (res: unknown) => void) => {
+      const code = String(payload?.code || '').trim().toUpperCase();
       const room = rooms.get(code);
       if (!room) {
-        ack?.({ ok: false, error: 'ルームが見つかりません。コードを確認してください。' });
+        cb?.({ ok: false, error: 'ルームコードが見つかりません' });
         return;
       }
 
-      // Check reconnect token first (constant-time comparison)
-      if (typeof data.playerId === 'string' && typeof data.reconnectToken === 'string' && data.reconnectToken.length === 48) {
-        const providedBuf = Buffer.from(data.reconnectToken, 'utf8');
-        const existing = room.players.find((p) => {
-          if (p.isCpu || p.id !== data.playerId || !p.reconnectToken) return false;
-          const storedBuf = Buffer.from(p.reconnectToken, 'utf8');
-          return storedBuf.length === providedBuf.length && crypto.timingSafeEqual(storedBuf, providedBuf);
-        });
-        if (existing) {
-          if (existing.disconnectTimer) {
-            clearTimeout(existing.disconnectTimer);
-            existing.disconnectTimer = null;
-          }
-          existing.connected = true;
-          existing.socketId = socket.id;
-          meta.roomCode = code;
-          meta.playerId = existing.id;
-          socket.join(code);
-          if (room.engine) {
-            room.engine.reconnectHuman(existing.id, existing.name);
-          }
-          ack?.({
-            ok: true,
-            playerId: existing.id,
-            reconnectToken: existing.reconnectToken,
-            room: serializeRoom(room),
-            snapshot: room.engine ? room.engine.getSnapshot(false) : undefined,
-          });
-          broadcastRoom(room);
-          return;
-        }
+      const token = String(payload?.sessionToken || `tok_${Math.random().toString(36).slice(2, 12)}`);
+      // Check reconnect match
+      const existing = Array.from(room.players.values()).find((p) => p.sessionToken === token);
+      if (existing) {
+        leaveCurrentRoom(io, socket, false);
+        existing.connected = true;
+        existing.socketId = socket.id;
+        socketToRoom.set(socket.id, { code, playerId: existing.id });
+        socket.join(code);
+        room.sim?.setPlayerConnected(existing.id, true);
+        broadcastRoomState(io, room);
+        if (room.sim) socket.emit('game:snapshot', room.sim.getSnapshot());
+        cb?.({ ok: true, code, playerId: existing.id, sessionToken: token, reconnected: true, room: serializeRoom(room) });
+        return;
       }
 
-      leaveCurrentRoom(socket, true);
-      const name = sanitizeName(data.name, `PLAYER ${room.players.length + 1}`);
-      const weaponId: WeaponId = isValidWeaponId(data.weaponId) ? data.weaponId : 'HAMMER';
-      const weaponSkin: WeaponSkin = isValidSkin(data.weaponSkin) ? data.weaponSkin : 'DEFAULT';
-      const masteryLevel = Math.max(1, Math.min(30, Math.round(Number(data.masteryLevel) || 1)));
-      const title = sanitizeName(data.title, '').slice(0, 16);
-
-      // Replace a CPU in lobby if full
-      if (room.phase === 'LOBBY') {
-        const activeHumans = room.players.filter((p) => !p.isCpu && !p.isSpectator).length;
-        if (activeHumans >= room.settings.maxPlayers) {
-          ack?.({ ok: false, error: 'このルームは満員です。' });
-          return;
-        }
-        const activeAll = room.players.filter((p) => !p.isSpectator).length;
-        if (activeAll >= room.settings.maxPlayers) {
-          const cpuIdx = room.players.findIndex((p) => p.isCpu);
-          if (cpuIdx !== -1) room.players.splice(cpuIdx, 1);
-        }
+      if (room.players.size >= MAX_PLAYERS) {
+        cb?.({ ok: false, error: '満員です（最大8人）' });
+        return;
       }
 
-      const isSpectator = room.phase !== 'LOBBY';
-      const countA = room.players.filter((p) => !p.isSpectator && p.team === 'A').length;
-      const countB = room.players.filter((p) => !p.isSpectator && p.team === 'B').length;
-      const playerId = `p_${crypto.randomBytes(6).toString('hex')}`;
-      const reconnectToken = generateToken();
-      const slot = room.players.filter((p) => !p.isSpectator).length;
-
-      const joiner: RoomPlayerRecord = {
+      leaveCurrentRoom(io, socket, true);
+      const playerId = makePlayerId();
+      const idx = room.players.size;
+      const characterId: CharacterId = isValidCharacterId(payload?.characterId)
+        ? payload.characterId
+        : pickCpuCharacterId(idx);
+      const used = new Set(Array.from(room.players.values()).map((x) => x.color.toLowerCase()));
+      const reqVar: 1 | 2 | 3 | 4 = [1, 2, 3, 4].includes(Number(payload?.colorVariant)) ? (Number(payload?.colorVariant) as 1 | 2 | 3 | 4) : 1;
+      const charPal = resolveCharacterColors(characterId, reqVar);
+      const pal = assignUniquePlayerColors(charPal.color, reqVar, used);
+      const rec: RoomPlayerRecord = {
         id: playerId,
-        name,
-        isCpu: false,
-        isHost: false,
-        isSpectator,
-        connected: true,
-        ready: false,
-        team: countA <= countB ? 'A' : 'B',
-        slot,
-        color: FIGHTER_PALETTE[slot % FIGHTER_PALETTE.length],
-        weaponId,
-        weaponLocked: false,
-        weaponSkin,
-        masteryLevel,
-        title,
+        sessionToken: token,
         socketId: socket.id,
-        reconnectToken,
-        disconnectTimer: null,
+        name: sanitizeName(payload?.name),
+        characterId,
+        color: charPal.color,
+        trimColor: charPal.trimColor,
+        colorVariant: pal.variant,
+        isCpu: false,
+        connected: true,
+        team: (idx % 2) as TeamId,
+        ping: 10,
       };
-      room.players.push(joiner);
-      ensureHost(room);
-      assignBalancedSlots(room.players);
-
-      meta.roomCode = code;
-      meta.playerId = playerId;
+      room.players.set(playerId, rec);
+      socketToRoom.set(socket.id, { code, playerId });
       socket.join(code);
+      if (room.sim && room.phase === 'PLAYING') {
+        room.sim.addLatePlayer(playerId, rec.name, rec.color, rec.colorVariant, rec.characterId);
+      }
+      room.lastActivity = Date.now();
+      broadcastRoomState(io, room);
+      cb?.({ ok: true, code, playerId, sessionToken: token, room: serializeRoom(room) });
+    });
 
-      ack?.({
-        ok: true,
-        playerId,
-        reconnectToken,
-        room: serializeRoom(room),
-        snapshot: room.engine ? room.engine.getSnapshot(false) : undefined,
-      });
-      broadcastRoom(room);
+    socket.on('room:update', (payload: { mode?: GameMode; mapId?: MapId; cpuFill?: boolean; cpuDifficulty?: CpuDifficulty; characterId?: CharacterId; color?: string; colorVariant?: 1 | 2 | 3 | 4; team?: TeamId }) => {
+      const ref = socketToRoom.get(socket.id);
+      if (!ref) return;
+      const room = rooms.get(ref.code);
+      if (!room) return;
+      const p = room.players.get(ref.playerId);
+      if (!p) return;
+
+      const nextChar = payload.characterId && isValidCharacterId(payload.characterId)
+        ? payload.characterId
+        : p.characterId;
+      const nextVar: 1 | 2 | 3 | 4 = [1, 2, 3, 4].includes(Number(payload.colorVariant))
+        ? (Number(payload.colorVariant) as 1 | 2 | 3 | 4)
+        : p.colorVariant;
+
+      if (payload.characterId && isValidCharacterId(payload.characterId)) {
+        p.characterId = nextChar;
+        const resolved = resolveCharacterColors(nextChar, nextVar);
+        p.color = resolved.color;
+        p.trimColor = resolved.trimColor;
+        p.colorVariant = nextVar;
+      } else if ((payload.color && /^#[0-9a-fA-F]{6}$/.test(payload.color)) || payload.colorVariant) {
+        const resolved = resolveCharacterColors(nextChar, nextVar);
+        p.color = resolved.color;
+        p.trimColor = resolved.trimColor;
+        p.colorVariant = nextVar;
+      }
+      if (payload.team === 0 || payload.team === 1) {
+        p.team = payload.team;
+      }
+      if (room.hostId === ref.playerId && room.phase === 'LOBBY') {
+        if (payload.mode && ['DESKTOP_BRAWL', 'LAST_PROCESS', 'SYSTEM_CAPTURE', 'VIRUS_INVASION', 'TRAINING'].includes(payload.mode)) {
+          room.mode = payload.mode;
+        }
+        if (payload.mapId && ['DESKTOP_PRIME', 'DUAL_MONITOR', 'SERVER_RACK'].includes(payload.mapId)) {
+          room.mapId = payload.mapId;
+        }
+        if (typeof payload.cpuFill === 'boolean') room.cpuFill = payload.cpuFill;
+        if (payload.cpuDifficulty && ['EASY', 'NORMAL', 'HARD'].includes(payload.cpuDifficulty)) {
+          room.cpuDifficulty = payload.cpuDifficulty;
+        }
+      }
+      room.lastActivity = Date.now();
+      broadcastRoomState(io, room);
+    });
+
+    socket.on('room:start', () => {
+      const ref = socketToRoom.get(socket.id);
+      if (!ref) return;
+      const room = rooms.get(ref.code);
+      if (!room || room.hostId !== ref.playerId) return;
+      startRoomMatch(io, room);
+    });
+
+    socket.on('room:return_lobby', () => {
+      const ref = socketToRoom.get(socket.id);
+      if (!ref) return;
+      const room = rooms.get(ref.code);
+      if (!room || room.hostId !== ref.playerId) return;
+      stopRoomSim(room);
+      room.phase = 'LOBBY';
+      broadcastRoomState(io, room);
     });
 
     socket.on('room:leave', () => {
-      leaveCurrentRoom(socket, true);
+      leaveCurrentRoom(io, socket, true);
     });
 
-    socket.on('room:toggleReady', () => {
-      if (!checkRate(meta, 'control') || !meta.roomCode || !meta.playerId) return;
-      const room = rooms.get(meta.roomCode);
-      if (!room || room.phase !== 'LOBBY') return;
-      const p = room.players.find((pl) => pl.id === meta.playerId);
-      if (!p || p.isHost || p.isSpectator) return;
-      p.ready = !p.ready;
-      broadcastRoom(room);
+    socket.on('game:input', (input: Partial<PlayerInput>) => {
+      const ref = socketToRoom.get(socket.id);
+      if (!ref) return;
+      const room = rooms.get(ref.code);
+      if (!room?.sim || room.phase !== 'PLAYING') return;
+      room.sim.setPlayerInput(ref.playerId, input);
     });
 
-    socket.on('room:swapTeam', (payload: unknown) => {
-      if (!checkRate(meta, 'control') || !meta.roomCode || !meta.playerId) return;
-      const room = rooms.get(meta.roomCode);
-      if (!room || room.phase !== 'LOBBY') return;
-      const caller = room.players.find((pl) => pl.id === meta.playerId);
-      if (!caller) return;
-      const data = (typeof payload === 'object' && payload !== null ? payload : {}) as Record<string, unknown>;
-      const targetId = typeof data.targetId === 'string' && caller.isHost ? data.targetId : caller.id;
-      const target = room.players.find((pl) => pl.id === targetId);
-      if (!target) return;
-      target.team = target.team === 'A' ? 'B' : 'A';
-      broadcastRoom(room);
-    });
-
-    socket.on('room:updateSettings', (payload: unknown) => {
-      if (!checkRate(meta, 'control') || !meta.roomCode || !meta.playerId) return;
-      const room = rooms.get(meta.roomCode);
-      if (!room || room.phase !== 'LOBBY') return;
-      const caller = room.players.find((pl) => pl.id === meta.playerId);
-      if (!caller || !caller.isHost) return;
-      if (typeof payload !== 'object' || payload === null) return;
-      const data = payload as Record<string, unknown>;
-      const s = room.settings;
-
-      if (isValidMode(data.mode) && data.mode !== 'TRAINING') s.mode = data.mode;
-      if (data.mapId === 'RANDOM' || isValidMapId(data.mapId)) s.mapId = data.mapId;
-      if (typeof data.maxPlayers === 'number') {
-        const humans = room.players.filter((p) => !p.isCpu && !p.isSpectator).length;
-        s.maxPlayers = Math.max(humans, clampPlayersCount(data.maxPlayers));
-      }
-      if (typeof data.winPoints === 'number' && Number.isFinite(data.winPoints)) {
-        s.winPoints = Math.max(1, Math.min(15, Math.round(data.winPoints)));
-      }
-      if (typeof data.matchSeconds === 'number' && Number.isFinite(data.matchSeconds)) {
-        s.matchSeconds = Math.max(60, Math.min(600, Math.round(data.matchSeconds)));
-      }
-      if (typeof data.roundSeconds === 'number' && Number.isFinite(data.roundSeconds)) {
-        s.roundSeconds = Math.max(15, Math.min(90, Math.round(data.roundSeconds)));
-      }
-      if (isValidDifficulty(data.cpuDifficulty)) s.cpuDifficulty = data.cpuDifficulty;
-      if (typeof data.autoFillCpu === 'boolean') s.autoFillCpu = data.autoFillCpu;
-      if (typeof data.anomaliesEnabled === 'boolean') s.anomaliesEnabled = data.anomaliesEnabled;
-      if (Array.isArray(data.enabledAnomalies)) {
-        s.enabledAnomalies = Array.from(new Set(data.enabledAnomalies.filter(isValidAnomalyId)));
-      }
-
-      if (s.autoFillCpu) {
-        room.players = syncAutoFillCpus(room.players, s).map((lp) => {
-          const existing = room.players.find((rp) => rp.id === lp.id);
-          return existing ?? { ...lp, socketId: null, reconnectToken: null, disconnectTimer: null };
-        });
-      }
-      broadcastRoom(room);
-    });
-
-    socket.on('room:addCpu', () => {
-      if (!checkRate(meta, 'control') || !meta.roomCode || !meta.playerId) return;
-      const room = rooms.get(meta.roomCode);
-      if (!room || room.phase !== 'LOBBY') return;
-      const caller = room.players.find((pl) => pl.id === meta.playerId);
-      if (!caller || !caller.isHost) return;
-      const active = room.players.filter((p) => !p.isSpectator);
-      if (active.length >= room.settings.maxPlayers) return;
-      const countA = active.filter((p) => p.team === 'A').length;
-      const countB = active.filter((p) => p.team === 'B').length;
-      const cpu = makeCpuPlayer(`cpu_${crypto.randomBytes(4).toString('hex')}`, active.length, countA <= countB ? 'A' : 'B');
-      room.players.push({ ...cpu, socketId: null, reconnectToken: null, disconnectTimer: null });
-      assignBalancedSlots(room.players);
-      broadcastRoom(room);
-    });
-
-    socket.on('room:removeCpu', (payload: unknown) => {
-      if (!checkRate(meta, 'control') || !meta.roomCode || !meta.playerId) return;
-      const room = rooms.get(meta.roomCode);
-      if (!room || room.phase !== 'LOBBY') return;
-      const caller = room.players.find((pl) => pl.id === meta.playerId);
-      if (!caller || !caller.isHost) return;
-      const data = (typeof payload === 'object' && payload !== null ? payload : {}) as Record<string, unknown>;
-      const targetId = typeof data.id === 'string' ? data.id : null;
-      const idx = targetId
-        ? room.players.findIndex((p) => p.id === targetId && p.isCpu)
-        : [...room.players].reverse().findIndex((p) => p.isCpu);
-      const realIdx = targetId ? idx : idx === -1 ? -1 : room.players.length - 1 - idx;
-      if (realIdx === -1) return;
-      room.players.splice(realIdx, 1);
-      assignBalancedSlots(room.players);
-      broadcastRoom(room);
-    });
-
-    socket.on('room:startMatch', (ack?: (res: unknown) => void) => {
-      if (!checkRate(meta, 'control') || !meta.roomCode || !meta.playerId) return;
-      const room = rooms.get(meta.roomCode);
-      if (!room || room.phase !== 'LOBBY') return;
-      const caller = room.players.find((pl) => pl.id === meta.playerId);
-      if (!caller || !caller.isHost) {
-        ack?.({ ok: false, error: 'ホストのみ試合を開始できます。' });
+    socket.on('game:cycle_weapon', (cb?: (res: unknown) => void) => {
+      const ref = socketToRoom.get(socket.id);
+      if (!ref) return;
+      const room = rooms.get(ref.code);
+      if (!room?.sim || room.phase !== 'PLAYING') {
+        cb?.({ ok: false, weapon: null });
         return;
       }
-      const unready = room.players.filter((p) => !p.isCpu && !p.isHost && !p.isSpectator && !p.ready);
-      if (unready.length > 0) {
-        ack?.({ ok: false, error: '未準備のプレイヤーがいます。' });
+      const weapon = room.sim.cycleWeapon(ref.playerId);
+      cb?.({ ok: true, weapon });
+    });
+
+    socket.on('game:app_cmd', (cmd: AppCommand, cb?: (res: unknown) => void) => {
+      const ref = socketToRoom.get(socket.id);
+      if (!ref) return;
+      const room = rooms.get(ref.code);
+      if (!room?.sim || room.phase !== 'PLAYING') {
+        cb?.({ ok: false, message: 'Match not active' });
         return;
       }
-      const activeCount = room.players.filter((p) => !p.isSpectator).length;
-      if (activeCount < 2 && !room.settings.autoFillCpu) {
-        ack?.({ ok: false, error: '対戦には最低2人必要です（CPU追加または自動補充を有効にしてください）。' });
+      const res = room.sim.executeAppCommand(ref.playerId, cmd);
+      cb?.(res);
+    });
+
+    socket.on('game:list_processes', (cb?: (res: unknown) => void) => {
+      const ref = socketToRoom.get(socket.id);
+      if (!ref) return;
+      const room = rooms.get(ref.code);
+      if (!room?.sim) {
+        cb?.([]);
         return;
       }
-      startWeaponSelect(room);
-      ack?.({ ok: true });
-    });
-
-    socket.on('room:returnLobby', () => {
-      if (!checkRate(meta, 'control') || !meta.roomCode || !meta.playerId) return;
-      const room = rooms.get(meta.roomCode);
-      if (!room) return;
-      const caller = room.players.find((pl) => pl.id === meta.playerId);
-      if (!caller || !caller.isHost) return;
-      returnToLobby(room);
-    });
-
-    socket.on('weapon:select', (payload: unknown) => {
-      if (!checkRate(meta, 'control') || !meta.roomCode || !meta.playerId) return;
-      const room = rooms.get(meta.roomCode);
-      if (!room || (room.phase !== 'WEAPON_SELECT' && room.phase !== 'LOBBY')) return;
-      const p = room.players.find((pl) => pl.id === meta.playerId);
-      if (!p || (room.phase === 'WEAPON_SELECT' && p.weaponLocked)) return;
-      const data = (typeof payload === 'object' && payload !== null ? payload : {}) as Record<string, unknown>;
-      if (isValidWeaponId(data.weaponId)) p.weaponId = data.weaponId;
-      if (isValidSkin(data.weaponSkin)) p.weaponSkin = data.weaponSkin;
-      if (typeof data.masteryLevel === 'number') {
-        p.masteryLevel = Math.max(1, Math.min(30, Math.round(data.masteryLevel)));
-      }
-      if (typeof data.title === 'string') {
-        p.title = sanitizeName(data.title, '').slice(0, 16);
-      }
-      broadcastRoom(room);
-    });
-
-    socket.on('weapon:lock', () => {
-      if (!checkRate(meta, 'control') || !meta.roomCode || !meta.playerId) return;
-      const room = rooms.get(meta.roomCode);
-      if (!room || room.phase !== 'WEAPON_SELECT') return;
-      const p = room.players.find((pl) => pl.id === meta.playerId);
-      if (!p || p.isSpectator) return;
-      p.weaponLocked = true;
-      const humans = room.players.filter((pl) => !pl.isCpu && !pl.isSpectator && pl.connected);
-      if (humans.length > 0 && humans.every((h) => h.weaponLocked)) {
-        startBattle(room);
-      } else {
-        broadcastRoom(room);
-      }
-    });
-
-    socket.on('game:input', (payload: unknown) => {
-      if (!checkRate(meta, 'input') || !meta.roomCode || !meta.playerId) return;
-      const room = rooms.get(meta.roomCode);
-      if (!room || !room.engine || (room.phase !== 'PLAYING' && room.phase !== 'ROUND_END')) return;
-      if (typeof payload !== 'object' || payload === null) return;
-      const d = payload as Record<string, unknown>;
-      let drawPoints: Array<{ x: number; y: number }> | undefined;
-      if (Array.isArray(d.drawPoints) && d.drawPoints.length >= 2) {
-        drawPoints = d.drawPoints
-          .slice(0, 12)
-          .filter(
-            (pt): pt is { x: number; y: number } =>
-              typeof pt === 'object' &&
-              pt !== null &&
-              typeof (pt as { x?: unknown }).x === 'number' &&
-              typeof (pt as { y?: unknown }).y === 'number' &&
-              Number.isFinite((pt as { x: number }).x) &&
-              Number.isFinite((pt as { y: number }).y),
-          )
-          .map((pt) => ({
-            x: Math.max(40, Math.min(1560, pt.x)),
-            y: Math.max(40, Math.min(920, pt.y)),
-          }));
-        if (drawPoints.length < 2) drawPoints = undefined;
-      }
-      const input: FighterInput = {
-        ...createEmptyInput(),
-        moveX: typeof d.moveX === 'number' && Number.isFinite(d.moveX) ? Math.max(-1, Math.min(1, d.moveX)) : 0,
-        jump: Boolean(d.jump),
-        aimAngle: typeof d.aimAngle === 'number' && Number.isFinite(d.aimAngle) ? d.aimAngle : 0,
-        leftAction: Boolean(d.leftAction),
-        rightAction: Boolean(d.rightAction),
-        ability: Boolean(d.ability),
-        modeSwitch: Boolean(d.modeSwitch),
-        polarityFlip: Boolean(d.polarityFlip),
-        limp: Boolean(d.limp),
-        interact: Boolean(d.interact),
-        ...(drawPoints ? { drawPoints } : {}),
-        seq: typeof d.seq === 'number' ? d.seq : undefined,
-      };
-      room.engine.setInput(meta.playerId, input);
+      cb?.(room.sim.getPlayerProcesses(ref.playerId));
     });
 
     socket.on('disconnect', () => {
-      leaveCurrentRoom(socket, false);
-      socketMeta.delete(socket.id);
+      leaveCurrentRoom(io, socket, false);
     });
   });
 
-  // Periodic stale room cleanup
-  const cleanupTimer = setInterval(() => {
+  // Periodic stale room cleanup (prevents memory leaks)
+  setInterval(() => {
     const now = Date.now();
-    for (const room of Array.from(rooms.values())) {
-      const noConnectedHumans = !room.players.some((p) => !p.isCpu && p.connected);
-      if (noConnectedHumans && now - room.lastActivityAt > RECONNECT_GRACE_MS + 10_000) {
-        destroyRoom(room);
-      } else if (now - room.lastActivityAt > 30 * 60_000) {
-        destroyRoom(room);
+    for (const [code, room] of rooms.entries()) {
+      const anyConnected = Array.from(room.players.values()).some((p) => p.connected);
+      if (!anyConnected && now - room.lastActivity > 5 * 60 * 1000) {
+        stopRoomSim(room);
+        rooms.delete(code);
       }
     }
-  }, 30_000);
-  cleanupTimer.unref();
+  }, 60_000);
 
-  if (!IS_PROD) {
+  if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: process.env.DISABLE_HMR !== 'true' },
+      server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir, { maxAge: '1d' }));
-    app.get('*', (req, res) => {
-      if (req.path.startsWith('/api/') || req.path.startsWith('/socket.io/')) {
-        res.status(404).json({ error: 'Not found' });
-        return;
-      }
-      const indexFile = path.resolve(distDir, 'index.html');
-      if (indexFile.startsWith(distDir + path.sep) && fs.existsSync(indexFile)) {
-        res.sendFile(indexFile);
-      } else {
-        res.status(503).send('Build not found. Run npm run build first.');
-      }
+    const distDir = path.resolve(__dirname);
+    const clientDir = path.basename(distDir) === 'dist' ? distDir : path.resolve(distDir, 'dist');
+    app.use(express.static(clientDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(clientDir, 'index.html'));
     });
   }
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`MONO CHAOS server listening on http://0.0.0.0:${PORT} (${IS_PROD ? 'production' : 'dev'})`);
+    console.log(`[SYSTEM BREAKER] Server running on port ${PORT} (${isProduction ? 'production' : 'development'})`);
   });
-
-  const shutdown = () => {
-    clearInterval(cleanupTimer);
-    for (const room of Array.from(rooms.values())) destroyRoom(room);
-    io.close();
-    server.close(() => process.exit(0));
-  };
-  process.on('SIGTERM', shutdown);
-  process.on('SIGINT', shutdown);
 }
 
-main().catch((err) => {
-  console.error('Failed to start MONO CHAOS server:', err);
+bootstrap().catch((err) => {
+  console.error('Failed to start server:', err);
   process.exit(1);
 });

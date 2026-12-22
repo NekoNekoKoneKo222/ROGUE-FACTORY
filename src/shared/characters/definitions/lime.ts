@@ -1,0 +1,45 @@
+import { CharacterDefinition } from '../CharacterDefinition';
+
+export const LIME_CHARACTER: CharacterDefinition = {
+  id: 'LIME',
+  name: 'LIME',
+  title: 'スライム',
+  archetype: '粘着・壁登り型',
+  color: '#84CC16',
+  accentColor: '#BEF264',
+  summary: '粘着床と壁登り、窓に貼り付く巨大スライムで縦横無尽に戦う。',
+  altColors: ['#84CC16', '#65A30D', '#A3E635', '#4D7C0F'],
+  trimColors: ['#0F172A', '#FFFFFF', '#F97316', '#FDE047'],
+  normal: {
+    id: 'slime_shot',
+    name: 'SLIME SHOT',
+    subtitle: '粘着弾',
+    description: '当てた敵を少し遅くするスライム弾を発射する。',
+    cooldown: 0.38,
+    damageText: '6',
+  },
+  special: {
+    id: 'sticky_surface',
+    name: 'STICKY SURFACE',
+    subtitle: '粘着エリア化',
+    description: '床やウィンドウを粘着状態にして敵の移動速度を低下（CT9秒）。',
+    cooldown: 9.0,
+    damageText: '粘着減速',
+  },
+  charge: {
+    id: 'giant_slime',
+    name: 'GIANT SLIME',
+    subtitle: '巨大スライム塊',
+    description: '最大20ダメージ。着弾したウィンドウに貼り付き減速させる。',
+    maxCharge: 1.4,
+    damageText: '最大20',
+  },
+  passive: {
+    id: 'wall_crawl',
+    name: 'WALL CRAWL',
+    subtitle: '壁・天井張り付き',
+    description: '壁やウィンドウの側面を自在に登れ、天井にも短時間張り付ける。',
+  },
+  aiPreferredRange: { min: 130, max: 310 },
+  aiStyle: 'CONTROL',
+};

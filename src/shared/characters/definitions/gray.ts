@@ -1,0 +1,45 @@
+import { CharacterDefinition } from '../CharacterDefinition';
+
+export const GRAY_CHARACTER: CharacterDefinition = {
+  id: 'GRAY',
+  name: 'GRAY',
+  title: 'マグネット',
+  archetype: '磁力・重装操作型',
+  color: '#64748B',
+  accentColor: '#CBD5E1',
+  summary: '金属製ウィンドウを集めて盾にし、一斉に吹き飛ばす磁力使い。',
+  altColors: ['#64748B', '#475569', '#94A3B8', '#334155'],
+  trimColors: ['#FFFFFF', '#F97316', '#38BDF8', '#FDE047'],
+  normal: {
+    id: 'metal_shot',
+    name: 'METAL SHOT',
+    subtitle: '金属片発射',
+    description: '硬質な金属片を高速発射してダメージを与える。',
+    cooldown: 0.42,
+    damageText: '9',
+  },
+  special: {
+    id: 'magnet_pull',
+    name: 'MAGNET PULL',
+    subtitle: '金属オブジェクト吸引',
+    description: '周囲の金属ウィンドウやファイルを引き寄せる（敵本体は非吸引）。',
+    cooldown: 9.0,
+    damageText: '磁力吸引',
+  },
+  charge: {
+    id: 'magnetic_repulse',
+    name: 'MAGNETIC REPULSE',
+    subtitle: '金属一斉射出',
+    description: '引き寄せた金属物体を一斉に吹き飛ばす。衝突で敵に大ダメージ。',
+    maxCharge: 1.4,
+    damageText: '物体衝突',
+  },
+  passive: {
+    id: 'magnetic_grip',
+    name: 'MAGNETIC GRIP',
+    subtitle: '磁気グリップ',
+    description: '重い金属ウィンドウを運ぶ際の移動速度低下を軽減する。',
+  },
+  aiPreferredRange: { min: 150, max: 350 },
+  aiStyle: 'CONTROL',
+};

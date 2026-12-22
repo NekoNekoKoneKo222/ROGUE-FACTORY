@@ -1,0 +1,45 @@
+import { CharacterDefinition } from '../CharacterDefinition';
+
+export const MAGENTA_CHARACTER: CharacterDefinition = {
+  id: 'MAGENTA',
+  name: 'MAGENTA',
+  title: 'グリッチ',
+  archetype: '撹乱・空間異常型',
+  color: '#D946EF',
+  accentColor: '#F5D0FE',
+  summary: '不規則弾・安全テレポート・ウィンドウ入替で戦場をバグらせるトリッカー。',
+  altColors: ['#D946EF', '#C026D3', '#E879F9', '#A21CAF'],
+  trimColors: ['#FFFFFF', '#22D3EE', '#FDE047', '#0F172A'],
+  normal: {
+    id: 'glitch_bullet',
+    name: 'GLITCH BULLET',
+    subtitle: '不規則データ弾',
+    description: 'サーバー決定の不規則軌道でジグザグに飛ぶデータ弾を発射。',
+    cooldown: 0.4,
+    damageText: '8',
+  },
+  special: {
+    id: 'glitch_step',
+    name: 'GLITCH STEP',
+    subtitle: '短距離テレポート',
+    description: '安全な着地点を自動判定して照準方向へ瞬間移動（CT9秒）。',
+    cooldown: 9.0,
+    damageText: '瞬間移動',
+  },
+  charge: {
+    id: 'window_swap',
+    name: 'WINDOW SWAP',
+    subtitle: 'ウィンドウ位置入替',
+    description: '2つのウィンドウの位置を入れ替え敵の足場を崩す（内部プレイヤーは安全補正）。',
+    maxCharge: 1.3,
+    damageText: '配置入替',
+  },
+  passive: {
+    id: 'afterimage',
+    name: 'AFTERIMAGE',
+    subtitle: 'バグ残像',
+    description: '被弾時に一定確率で撹乱用の残像を生成する。',
+  },
+  aiPreferredRange: { min: 170, max: 390 },
+  aiStyle: 'TRICKSTER',
+};

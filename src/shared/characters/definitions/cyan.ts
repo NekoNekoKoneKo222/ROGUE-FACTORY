@@ -1,0 +1,45 @@
+import { CharacterDefinition } from '../CharacterDefinition';
+
+export const CYAN_CHARACTER: CharacterDefinition = {
+  id: 'CYAN',
+  name: 'CYAN',
+  title: 'バリア',
+  archetype: '防御・反射型',
+  color: '#06B6D4',
+  accentColor: '#67E8F9',
+  summary: '球状バリアと巨大反射壁、ウィンドウ盾で鉄壁の守りを築くガーディアン。',
+  altColors: ['#06B6D4', '#0891B2', '#22D3EE', '#0E7490'],
+  trimColors: ['#FFFFFF', '#F97316', '#0F172A', '#FDE047'],
+  normal: {
+    id: 'barrier_shot',
+    name: 'BARRIER SHOT',
+    subtitle: 'エネルギー弾',
+    description: '安定した水色のエネルギー弾を発射。',
+    cooldown: 0.42,
+    damageText: '7',
+  },
+  special: {
+    id: 'bubble_shield',
+    name: 'BUBBLE SHIELD',
+    subtitle: '球状バリア（耐久45）',
+    description: '耐久45・最大4秒の球状バリアを展開する（CT12秒）。',
+    cooldown: 12.0,
+    damageText: '耐久45',
+  },
+  charge: {
+    id: 'reflect_wall',
+    name: 'REFLECT WALL',
+    subtitle: '巨大反射壁',
+    description: '前方に最大5秒の反射壁を設置し飛来する弾を弾き返す。',
+    maxCharge: 1.3,
+    damageText: '反射5秒',
+  },
+  passive: {
+    id: 'window_defense',
+    name: 'WINDOW DEFENSE',
+    subtitle: '窓盾耐久軽減',
+    description: '掴んだウィンドウを盾にした際の耐久値消費を軽減する。',
+  },
+  aiPreferredRange: { min: 150, max: 330 },
+  aiStyle: 'CONTROL',
+};

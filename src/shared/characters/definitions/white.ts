@@ -1,0 +1,45 @@
+import { CharacterDefinition } from '../CharacterDefinition';
+
+export const WHITE_CHARACTER: CharacterDefinition = {
+  id: 'WHITE',
+  name: 'WHITE',
+  title: 'クローン',
+  archetype: '分身・連携型',
+  color: '#F1F5F9',
+  accentColor: '#38BDF8',
+  summary: '最大2体の分身を生み出し同時攻撃や位置交換で圧倒する連携型。',
+  altColors: ['#F1F5F9', '#E2E8F0', '#F8FAFC', '#CBD5E1'],
+  trimColors: ['#0F172A', '#3B82F6', '#F97316', '#EF4444'],
+  normal: {
+    id: 'light_shot',
+    name: 'LIGHT SHOT',
+    subtitle: '光弾',
+    description: '安定した光弾を発射。分身がいると本体と合わせて射撃。',
+    cooldown: 0.4,
+    damageText: '7',
+  },
+  special: {
+    id: 'clone_create',
+    name: 'CLONE CREATE',
+    subtitle: '分身生成（最大2体）',
+    description: 'HP20・威力40%の分身を最大2体召喚（CT15秒）。',
+    cooldown: 15.0,
+    damageText: 'HP20×2体',
+  },
+  charge: {
+    id: 'clone_assault',
+    name: 'CLONE ASSAULT',
+    subtitle: '分身同時突撃',
+    description: '全分身と同時に前方攻撃（合計ダメージ上限24）。',
+    maxCharge: 1.4,
+    damageText: '合計上限24',
+  },
+  passive: {
+    id: 'clone_switch',
+    name: 'CLONE SWITCH',
+    subtitle: '位置交換',
+    description: '分身が存在する時、被弾危機やEキー連動で分身と位置交換（CT12秒）。',
+  },
+  aiPreferredRange: { min: 170, max: 370 },
+  aiStyle: 'RHYTHM',
+};

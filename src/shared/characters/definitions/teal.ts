@@ -1,0 +1,45 @@
+import { CharacterDefinition } from '../CharacterDefinition';
+
+export const TEAL_CHARACTER: CharacterDefinition = {
+  id: 'TEAL',
+  name: 'TEAL',
+  title: 'ビルダー',
+  archetype: '設置・要塞構築型',
+  color: '#14B8A6',
+  accentColor: '#5EEAD4',
+  summary: '自動タレットとウィンドウ要塞を構築して戦線を支配するエンジニア。',
+  altColors: ['#14B8A6', '#0D9488', '#2DD4BF', '#115E59'],
+  trimColors: ['#FFFFFF', '#FDE047', '#F97316', '#0F172A'],
+  normal: {
+    id: 'tool_shot',
+    name: 'TOOL SHOT',
+    subtitle: '工具弾',
+    description: 'レンチ型の工具弾を発射。味方ウィンドウを当てるとわずかに修復。',
+    cooldown: 0.42,
+    damageText: '7',
+  },
+  special: {
+    id: 'auto_turret',
+    name: 'AUTO TURRET',
+    subtitle: '自動タレット（最大2基）',
+    description: 'HP30（パッシブ込36）の小型タレットを設置（CT15秒）。',
+    cooldown: 15.0,
+    damageText: '最大2基',
+  },
+  charge: {
+    id: 'window_fortress',
+    name: 'WINDOW FORTRESS',
+    subtitle: 'ウィンドウ防壁構築',
+    description: '未使用や自分のウィンドウを引き寄せ防壁化（他人の操作中は奪わない）。',
+    maxCharge: 1.4,
+    damageText: '防壁構築',
+  },
+  passive: {
+    id: 'engineer',
+    name: 'ENGINEER',
+    subtitle: 'エンジニア',
+    description: '設置物の耐久値が20%上昇し、ウィンドウ修理速度が向上。',
+  },
+  aiPreferredRange: { min: 190, max: 390 },
+  aiStyle: 'RHYTHM',
+};

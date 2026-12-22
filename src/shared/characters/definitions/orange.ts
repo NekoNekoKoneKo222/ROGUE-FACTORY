@@ -1,0 +1,45 @@
+import { CharacterDefinition } from '../CharacterDefinition';
+
+export const ORANGE_CHARACTER: CharacterDefinition = {
+  id: 'ORANGE',
+  name: 'ORANGE',
+  title: 'エクスプロージョン',
+  archetype: '爆破・機動力型',
+  color: '#F97316',
+  accentColor: '#FDE047',
+  summary: '設置爆弾の一斉起爆と爆風ジャンプで空を舞う爆破スペシャリスト。',
+  altColors: ['#F97316', '#EA580C', '#FB923C', '#C2410C'],
+  trimColors: ['#FFFFFF', '#22D3EE', '#FDE047', '#0F172A'],
+  normal: {
+    id: 'bomb_throw',
+    name: 'BOMB THROW',
+    subtitle: '小型爆弾投擲',
+    description: '小型爆弾を投げ爆発で周囲のウィンドウと敵を押し出す。',
+    cooldown: 0.55,
+    damageText: '8',
+  },
+  special: {
+    id: 'remote_detonation',
+    name: 'REMOTE DETONATION',
+    subtitle: '設置爆弾・一斉起爆',
+    description: '最大3個の爆弾を設置。Rキーで一斉起爆できる（CT10秒）。',
+    cooldown: 10.0,
+    damageText: '最大3個起爆',
+  },
+  charge: {
+    id: 'explosive_hammer',
+    name: 'EXPLOSIVE HAMMER',
+    subtitle: '爆発ハンマー強打',
+    description: '最大1.5秒チャージ。爆発ハンマーを振り下ろし衝撃波を起こす。',
+    maxCharge: 1.5,
+    damageText: '最大24',
+  },
+  passive: {
+    id: 'blast_jump',
+    name: 'BLAST JUMP',
+    subtitle: '爆風ジャンプ',
+    description: '自分の爆風ダメージを軽減し、爆風で高く跳躍できる。',
+  },
+  aiPreferredRange: { min: 160, max: 360 },
+  aiStyle: 'RANGED',
+};

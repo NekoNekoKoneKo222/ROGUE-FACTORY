@@ -1,0 +1,45 @@
+import { CharacterDefinition } from '../CharacterDefinition';
+
+export const BLUE_CHARACTER: CharacterDefinition = {
+  id: 'BLUE',
+  name: 'BLUE',
+  title: 'アイスコントロール',
+  archetype: '妨害・防御型',
+  color: '#3B82F6',
+  accentColor: '#38BDF8',
+  summary: '減速と窓の凍結、氷の壁で戦場をコントロールする堅守タイプ。',
+  altColors: ['#3B82F6', '#0EA5E9', '#2563EB', '#60A5FA'],
+  trimColors: ['#FFFFFF', '#E0F2FE', '#FDE047', '#0F172A'],
+  normal: {
+    id: 'ice_shot',
+    name: 'ICE SHOT',
+    subtitle: '減速氷弾',
+    description: '氷の弾丸を発射し、命中した相手の移動速度を低下させる。',
+    cooldown: 0.42,
+    damageText: '8',
+  },
+  special: {
+    id: 'freeze_window',
+    name: 'FREEZE WINDOW',
+    subtitle: '窓凍結（6秒）',
+    description: '照準付近のウィンドウを6秒間凍結させ、極端に滑りやすくする。',
+    cooldown: 10.0,
+    damageText: '凍結6秒',
+  },
+  charge: {
+    id: 'ice_wall',
+    name: 'ICE WALL',
+    subtitle: '氷の壁生成',
+    description: '耐久値50の氷の壁を生成し、一定時間後に消滅。弾丸や敵を防ぐ。',
+    maxCharge: 1.2,
+    damageText: '耐久50',
+  },
+  passive: {
+    id: 'cold_touch',
+    name: 'COLD TOUCH',
+    subtitle: '冷却減速',
+    description: '氷攻撃の連続命中で敵の移動速度を短時間低下（行動不能にはしない）。',
+  },
+  aiPreferredRange: { min: 180, max: 390 },
+  aiStyle: 'CONTROL',
+};

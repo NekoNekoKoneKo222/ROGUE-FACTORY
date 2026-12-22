@@ -1,0 +1,45 @@
+import { CharacterDefinition } from '../CharacterDefinition';
+
+export const PINK_CHARACTER: CharacterDefinition = {
+  id: 'PINK',
+  name: 'PINK',
+  title: 'ストリング',
+  archetype: 'ワイヤー・拘束型',
+  color: '#EC4899',
+  accentColor: '#F9A8D4',
+  summary: '糸のムチとフックでウィンドウを引き寄せ、空中スイングで翻弄する。',
+  altColors: ['#EC4899', '#DB2777', '#F472B6', '#BE185D'],
+  trimColors: ['#FFFFFF', '#22D3EE', '#FDE047', '#0F172A'],
+  normal: {
+    id: 'string_whip',
+    name: 'STRING WHIP',
+    subtitle: '中距離ムチ攻撃',
+    description: '鋭い糸のムチで中距離まで攻撃し、軽い物体を弾く。',
+    cooldown: 0.4,
+    damageText: '8',
+  },
+  special: {
+    id: 'string_hook',
+    name: 'STRING HOOK',
+    subtitle: 'ワイヤー接続・牽引',
+    description: 'ウィンドウや敵に糸を繋ぎ物理的に引っ張る（敵拘束最大1秒・CT8秒）。',
+    cooldown: 8.0,
+    damageText: '拘束1秒',
+  },
+  charge: {
+    id: 'string_net',
+    name: 'STRING NET',
+    subtitle: '巨大糸ネット展開',
+    description: '物体や敵の移動を遅らせるネットを展開（最大持続5秒）。',
+    maxCharge: 1.3,
+    damageText: '持続5秒',
+  },
+  passive: {
+    id: 'web_swing',
+    name: 'WEB SWING',
+    subtitle: '空中スイング',
+    description: '空中で糸を使ってウィンドウ間を振り子のように移動できる。',
+  },
+  aiPreferredRange: { min: 130, max: 310 },
+  aiStyle: 'CONTROL',
+};

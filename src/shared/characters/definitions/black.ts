@@ -1,0 +1,45 @@
+import { CharacterDefinition } from '../CharacterDefinition';
+
+export const BLACK_CHARACTER: CharacterDefinition = {
+  id: 'BLACK',
+  name: 'BLACK',
+  title: 'ビーム＆ファイア',
+  archetype: '遠距離火力型',
+  color: '#1E293B',
+  accentColor: '#F97316',
+  summary: '貫通ビームと高火力火球で窓越しに制圧する遠距離アタッカー。',
+  altColors: ['#1E293B', '#334155', '#0F172A', '#475569'],
+  trimColors: ['#FFFFFF', '#F97316', '#38BDF8', '#FDE047'],
+  normal: {
+    id: 'beam_shot',
+    name: 'BEAM SHOT',
+    subtitle: '白い貫通ビーム',
+    description: '手から白いビームを発射。小型窓を1枚貫通（貫通後は威力減衰）。',
+    cooldown: 0.45,
+    damageText: '10',
+  },
+  special: {
+    id: 'fireball',
+    name: 'FIREBALL',
+    subtitle: '火球投擲・爆発',
+    description: '重力に従うオレンジ火球。窓に当たると爆発し窓を5秒加熱する（同一対象合計上限24）。',
+    cooldown: 8.0,
+    damageText: '直撃18 / 爆風10',
+  },
+  charge: {
+    id: 'charge_beam',
+    name: 'CHARGE BEAM',
+    subtitle: '高出力太ビーム',
+    description: '最大1.5秒チャージ。最大2枚の窓を貫通し、発射時に反動が発生。',
+    maxCharge: 1.5,
+    damageText: '最大25',
+  },
+  passive: {
+    id: 'heat_up',
+    name: 'HEAT UP',
+    subtitle: '加熱ウィンドウ',
+    description: '火球が当たった窓が5秒間赤熱。触れた敵へ継続ダメージを与える（重複なし）。',
+  },
+  aiPreferredRange: { min: 260, max: 520 },
+  aiStyle: 'RANGED',
+};

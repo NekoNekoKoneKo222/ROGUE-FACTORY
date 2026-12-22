@@ -1,0 +1,45 @@
+import { CharacterDefinition } from '../CharacterDefinition';
+
+export const NAVY_CHARACTER: CharacterDefinition = {
+  id: 'NAVY',
+  name: 'NAVY',
+  title: 'シャドウ',
+  archetype: '隠密・奇襲型',
+  color: '#1E3A8A',
+  accentColor: '#60A5FA',
+  summary: 'ステルスと影の高速突進でウィンドウの裏から奇襲を仕掛ける暗殺者。',
+  altColors: ['#1E3A8A', '#1D4ED8', '#312E81', '#1E40AF'],
+  trimColors: ['#FFFFFF', '#38BDF8', '#F97316', '#FDE047'],
+  normal: {
+    id: 'shadow_knife',
+    name: 'SHADOW KNIFE',
+    subtitle: '影のナイフ投擲',
+    description: '素早い影のナイフを直線投擲する（攻撃でステルス解除）。',
+    cooldown: 0.34,
+    damageText: '8',
+  },
+  special: {
+    id: 'stealth',
+    name: 'STEALTH',
+    subtitle: '最大4秒ステルス',
+    description: '薄い輪郭を残し隠密化。攻撃すると解除（CT14秒）。',
+    cooldown: 14.0,
+    damageText: '隠密4秒',
+  },
+  charge: {
+    id: 'shadow_dash',
+    name: 'SHADOW DASH',
+    subtitle: '影の高速突進',
+    description: '壁や窓を貫通しない高速斬撃突進（最大20ダメージ）。',
+    maxCharge: 1.4,
+    damageText: '最大20',
+  },
+  passive: {
+    id: 'hidden_presence',
+    name: 'HIDDEN PRESENCE',
+    subtitle: '気配遮断',
+    description: 'ウィンドウの裏側にいると敵CPUから発見されにくくなる。',
+  },
+  aiPreferredRange: { min: 90, max: 240 },
+  aiStyle: 'MELEE',
+};

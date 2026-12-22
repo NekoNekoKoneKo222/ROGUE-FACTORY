@@ -1,0 +1,45 @@
+import { CharacterDefinition } from '../CharacterDefinition';
+
+export const GREEN_CHARACTER: CharacterDefinition = {
+  id: 'GREEN',
+  name: 'GREEN',
+  title: 'ミュージック＆リズム',
+  archetype: '音楽・連続攻撃型',
+  color: '#10B981',
+  accentColor: '#34D399',
+  summary: '窓に反射する音符弾とリズムコンボで弾幕を奏でるテクニシャン。',
+  altColors: ['#10B981', '#059669', '#22C55E', '#4ADE80'],
+  trimColors: ['#FFFFFF', '#FDE047', '#F472B6', '#0F172A'],
+  normal: {
+    id: 'note_shot',
+    name: 'NOTE SHOT',
+    subtitle: '反射音符弾',
+    description: '楽器を鳴らし音符を発射。ウィンドウに最大2回反射し、形と色が変化。',
+    cooldown: 0.35,
+    damageText: '7',
+  },
+  special: {
+    id: 'chord_burst',
+    name: 'CHORD BURST',
+    subtitle: '3方向和音バースト',
+    description: '3方向へ音符を同時発射。複数ヒット可（1回の発動で同一対象上限15）。',
+    cooldown: 7.0,
+    damageText: '6×3 (上限15)',
+  },
+  charge: {
+    id: 'sound_wave',
+    name: 'SOUND WAVE',
+    subtitle: '大音波吹き飛ばし',
+    description: '最大1.5秒チャージ。強ノックバックの音波を発射し窓を振動・吹き飛ばす。',
+    maxCharge: 1.5,
+    damageText: '最大20',
+  },
+  passive: {
+    id: 'rhythm_combo',
+    name: 'RHYTHM COMBO',
+    subtitle: 'リズムコンボ',
+    description: 'リズムよく攻撃でコンボ最大5。弾速上昇・演出変化（外しても即消失しない）。',
+  },
+  aiPreferredRange: { min: 190, max: 400 },
+  aiStyle: 'RHYTHM',
+};

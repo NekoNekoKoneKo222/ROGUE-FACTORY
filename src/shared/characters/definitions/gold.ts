@@ -1,0 +1,45 @@
+import { CharacterDefinition } from '../CharacterDefinition';
+
+export const GOLD_CHARACTER: CharacterDefinition = {
+  id: 'GOLD',
+  name: 'GOLD',
+  title: 'タイム',
+  archetype: '時間操作・トリック型',
+  color: '#F59E0B',
+  accentColor: '#FEF08A',
+  summary: 'スロー領域と3秒巻戻しで時間の主導権を握るクロノマンサー。',
+  altColors: ['#F59E0B', '#D97706', '#FBBF24', '#B45309'],
+  trimColors: ['#0F172A', '#3B82F6', '#FFFFFF', '#EF4444'],
+  normal: {
+    id: 'clock_needle',
+    name: 'CLOCK NEEDLE',
+    subtitle: '時計針投擲',
+    description: '黄金の時計針を高速投擲する。',
+    cooldown: 0.36,
+    damageText: '8',
+  },
+  special: {
+    id: 'time_slow',
+    name: 'TIME SLOW',
+    subtitle: '局所スロー（3秒）',
+    description: '指定範囲内の物体と弾丸を最大3秒間スローにする（CT14秒）。',
+    cooldown: 14.0,
+    damageText: '範囲減速',
+  },
+  charge: {
+    id: 'time_rewind',
+    name: 'TIME REWIND',
+    subtitle: '3秒位置巻戻し',
+    description: '自分の位置と速度を3秒前に戻す（HP/KO/CTは非巻戻し）。',
+    maxCharge: 1.2,
+    damageText: '安全巻戻し',
+  },
+  passive: {
+    id: 'time_sense',
+    name: 'TIME SENSE',
+    subtitle: '時間感知',
+    description: '近くの敵弾を自動で短時間だけ減速させる（内部CTあり）。',
+  },
+  aiPreferredRange: { min: 170, max: 380 },
+  aiStyle: 'TRICKSTER',
+};
